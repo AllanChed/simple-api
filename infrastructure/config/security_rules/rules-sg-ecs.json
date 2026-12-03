@@ -1,0 +1,42 @@
+{
+  "_comment": "Regras do Security Group do ECS. CORRIGIDO: porta era 8084 (errado) — a aplicação escuta em 3000 (API_PORT default).",
+  "ingress": [
+    {
+      "description": "Allow application traffic from ALB only",
+      "from_port": 3000,
+      "to_port": 3000,
+      "protocol": "tcp",
+      "source": "sg-alb"
+    }
+  ],
+  "egress": [
+    {
+      "description": "Allow PostgreSQL to RDS",
+      "from_port": 5432,
+      "to_port": 5432,
+      "protocol": "tcp",
+      "destination": "sg-rds"
+    },
+    {
+      "description": "Allow HTTPS outbound for ECR image pull and AWS API calls",
+      "from_port": 443,
+      "to_port": 443,
+      "protocol": "tcp",
+      "cidr_blocks": ["0.0.0.0/0"]
+    },
+    {
+      "description": "Allow DNS resolution (UDP)",
+      "from_port": 53,
+      "to_port": 53,
+      "protocol": "udp",
+      "cidr_blocks": ["0.0.0.0/0"]
+    },
+    {
+      "description": "Allow DNS resolution (TCP)",
+      "from_port": 53,
+      "to_port": 53,
+      "protocol": "tcp",
+      "cidr_blocks": ["0.0.0.0/0"]
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+# Dependências locais — serão reinstaladas dentro do container via npm ci
+node_modules/
+
+# Logs
+*.log
+npm-debug.log*
+logs/
+
+# Variáveis de ambiente locais — nunca devem entrar na imagem
+.env
+.env.*
+
+# Arquivos de desenvolvimento e IDE
+.git/
+.gitignore
+.dockerignore
+*.md
+.vscode/
+.idea/
+*.iml
+
+# Artefatos de coverage e testes
+coverage/
+.nyc_output/
+*.lcov
+
+# Arquivos do sistema operacional
+.DS_Store
+Thumbs.db
+
+# Dockerfile — não precisa estar dentro da imagem
+Dockerfile
+docker-compose.yml
+docker-compose*.yml
