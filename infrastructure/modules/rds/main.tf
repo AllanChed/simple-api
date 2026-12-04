@@ -12,7 +12,7 @@ resource "aws_db_instance" "this" {
   identifier = var.identifier
 
   # Engine
-  engine         = "postgres"
+  engine = "postgres"
   # engine_version = var.engine_version
   instance_class = var.instance_class
 

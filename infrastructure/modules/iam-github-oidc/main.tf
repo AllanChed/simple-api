@@ -42,6 +42,7 @@ resource "aws_iam_role" "github_actions" {
           StringLike = {
             "token.actions.githubusercontent.com:sub" = "repo:${var.github_org}/${var.github_repo}:*"
           }
+          # Nota: o wildcard :* aceita push em qualquer branch, PR e workflow_dispatch.
         }
       }
     ]
