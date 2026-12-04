@@ -417,6 +417,41 @@ module "github_oidc" {
 }
 
 # =============================================================================
+# API Gateway — substitui o ALB para reduzir custos
+# Free Tier: 1M requests/mês nos primeiros 12 meses
+# Pay-per-use depois: $1.00 por milhão de requests
+# =============================================================================
+resource "aws_cloudwatch_log_group" "api_gateway" {
+  name              = "/aws/apigateway/${local.name}"
+  retention_in_days = 7
+  tags              = merge(local.tags, { Name = "${local.name}-api-gateway-logs" })
+}
+
+module "api_gateway" {
+  source = "./modules/api-gateway"
+
+  api_name      = "${local.name}-api"
+  description   = "API Gateway HTTP para ${local.name} — substitui ALB para otimização de custos"
+  vpc_link_name = "${local.name}-vpc-link"
+
+  security_group_ids = [module.sg_ecs.security_group_id]
+  subnet_ids         = values(module.private_subnets.subnet_id)
+  alb_listener_arn   = module.alb_listener.listener_arn
+  log_group_arn      = aws_cloudwatch_log_group.api_gateway.arn
+
+  cors_allow_origins = ["*"]
+  cors_allow_methods = ["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"]
+  cors_allow_headers = ["*"]
+
+  throttling_burst_limit = 100
+  throttling_rate_limit  = 50
+
+  tags = merge(local.tags, { Name = "${local.name}-api-gateway" })
+
+  depends_on = [module.alb_listener]
+}
+
+# =============================================================================
 # Monitoramento — CloudWatch Alarms + SNS
 # =============================================================================
 module "monitoring" {

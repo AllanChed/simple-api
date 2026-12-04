@@ -1,6 +1,11 @@
 output "api_url" {
-  description = "URL pública da API via ALB"
+  description = "URL pública da API via ALB (legado — use api_gateway_url)"
   value       = "http://${module.alb.alb_dns_name}"
+}
+
+output "api_gateway_url" {
+  description = "URL pública da API via API Gateway (recomendado — otimização de custos)"
+  value       = module.api_gateway.api_endpoint
 }
 
 output "ecr_repository_url" {
