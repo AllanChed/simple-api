@@ -4,15 +4,9 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "application/**"
-      - ".github/workflows/pipeline.yml"
   pull_request:
     branches:
       - main
-    paths:
-      - "application/**"
-      - ".github/workflows/pipeline.yml"
 
 permissions:
   contents: read
