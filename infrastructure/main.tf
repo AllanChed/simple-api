@@ -438,10 +438,13 @@ module "ecs" {
 module "github_oidc" {
   source = "./modules/iam-github-oidc"
 
-  role_name   = "${local.name}-github-actions"
-  github_org  = var.github_org
-  github_repo = var.github_repo
-  aws_region  = var.region
+  role_name      = "${local.name}-github-actions"
+  github_org     = var.github_org
+  github_repo    = var.github_repo
+  github_org_id  = var.github_org_id
+  github_repo_id = var.github_repo_id
+  github_branch  = var.github_branch
+  aws_region     = var.region
 
   ecr_repository_name     = module.ecr.repository_name
   ecs_execution_role_name = module.ecs_execution_role.role_name

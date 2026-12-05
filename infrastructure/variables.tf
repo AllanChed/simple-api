@@ -168,6 +168,24 @@ variable "github_repo" {
   default     = "simple-api"
 }
 
+variable "github_org_id" {
+  description = "ID numérico do dono do repositório (https://api.github.com/repos/<org>/<repo> -> owner.id). Obrigatório para repositórios com sub imutável."
+  type        = string
+  default     = null
+}
+
+variable "github_repo_id" {
+  description = "ID numérico do repositório (https://api.github.com/repos/<org>/<repo> -> id). Obrigatório para repositórios com sub imutável."
+  type        = string
+  default     = null
+}
+
+variable "github_branch" {
+  description = "Branch autorizada a assumir a role OIDC"
+  type        = string
+  default     = "main"
+}
+
 variable "tf_state_bucket" {
   description = "Nome do bucket S3 para o state Terraform"
   type        = string

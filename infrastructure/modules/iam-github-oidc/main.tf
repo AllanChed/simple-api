@@ -16,6 +16,18 @@ data "aws_caller_identity" "current" {}
 
 locals {
   oidc_provider_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/token.actions.githubusercontent.com"
+
+  # Repositórios criados após 15/07/2026 (ou que optaram) usam o sub "imutável":
+  #   repo:<org>@<org_id>/<repo>@<repo_id>:ref:refs/heads/<branch>
+  # Repositórios antigos usam: repo:<org>/<repo>:ref:refs/heads/<branch>
+  # Se os dois IDs forem informados, usa o formato imutável.
+  github_repo_subject = (
+    var.github_org_id != null && var.github_repo_id != null
+    ? "${var.github_org}@${var.github_org_id}/${var.github_repo}@${var.github_repo_id}"
+    : "${var.github_org}/${var.github_repo}"
+  )
+
+  github_sub = "repo:${local.github_repo_subject}:ref:refs/heads/${var.github_branch}"
 }
 
 resource "aws_iam_role" "github_actions" {
@@ -34,15 +46,12 @@ resource "aws_iam_role" "github_actions" {
         Action = "sts:AssumeRoleWithWebIdentity"
         Condition = {
           StringEquals = {
-            # Restringe ao repositório e à branch configurados.
-            # Formato: "repo:<org>/<repo>:ref:refs/heads/<branch>"
-            # Use "*" na branch apenas se realmente necessário.
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+            # Restringe ao repositório e à branch configurados (sem curinga).
+            # Apenas pushes na branch indicada conseguem assumir a role;
+            # PRs e outras branches não.
+            "token.actions.githubusercontent.com:sub" = local.github_sub
           }
-          StringLike = {
-            "token.actions.githubusercontent.com:sub" = "repo:${var.github_org}/${var.github_repo}:*"
-          }
-          # Nota: o wildcard :* aceita push em qualquer branch, PR e workflow_dispatch.
         }
       }
     ]

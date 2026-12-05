@@ -32,6 +32,11 @@ autoscaling_max_capacity = 3
 autoscaling_cpu_target   = 60
 
 # GitHub Actions OIDC
-github_org      = "AllanChed"
-github_repo     = "simple-api"
+github_org  = "AllanChed"
+github_repo = "simple-api"
+# IDs imutáveis usados no claim sub do token OIDC (repositório criado após 15/07/2026).
+# Fonte: https://api.github.com/repos/AllanChed/simple-api (owner.id e id)
+github_org_id   = "97426808"
+github_repo_id  = "1475966697"
+github_branch   = "main"
 tf_state_bucket = "simple-api-tfstate-648423930315"

@@ -14,6 +14,24 @@ variable "github_repo" {
   type        = string
 }
 
+variable "github_org_id" {
+  description = "ID numérico do dono do repositório (campo owner.id da API do GitHub). Usado no sub imutável; null = formato antigo."
+  type        = string
+  default     = null
+}
+
+variable "github_repo_id" {
+  description = "ID numérico do repositório (campo id da API do GitHub). Usado no sub imutável; null = formato antigo."
+  type        = string
+  default     = null
+}
+
+variable "github_branch" {
+  description = "Branch autorizada a assumir a role"
+  type        = string
+  default     = "main"
+}
+
 variable "aws_region" {
   description = "Região AWS"
   type        = string
