@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "test": "echo \"Sem testes automatizados configurados\" && exit 0",
+    "test": "node --test",
     "lint": "echo \"Sem linter configurado\" && exit 0"
   },
   "dependencies": {

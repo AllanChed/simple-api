@@ -64,6 +64,9 @@ services:
       DB_DATABASE: ${DB_DATABASE:-simpleapi}
       DB_USER:     ${DB_USER:-simpleapi}
       DB_PASSWORD: ${DB_PASSWORD:-simpleapi_local_pass}
+      # O PostgreSQL local não tem TLS (o RDS tem e exige). Em produção esta
+      # variável não existe e o padrão da API é TLS ligado.
+      DB_SSL:      ${DB_SSL:-false}
     ports:
       - "${API_PORT:-3000}:3000"
     healthcheck:

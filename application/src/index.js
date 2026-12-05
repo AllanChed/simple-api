@@ -2,6 +2,7 @@
 
 const { Pool } = require('pg');
 const express = require('express');
+const { buildSslConfig } = require('./db-config');
 
 // ---------------------------------------------------------------------------
 // Validação de variáveis de ambiente obrigatórias para conexão com o banco.
@@ -19,7 +20,7 @@ if (missingVars.length > 0) {
 }
 
 // ---------------------------------------------------------------------------
-// Pool de conexões PostgreSQL.
+// Pool de conexões PostgreSQL. O TLS é configurado em ./db-config.js.
 // Pool é criado uma vez e reutilizado entre requests, evitando o custo de
 // estabelecer uma nova conexão TCP a cada chamada (problema A2 do diagnóstico).
 // ---------------------------------------------------------------------------
@@ -29,10 +30,7 @@ const pool = new Pool({
   database: process.env.DB_DATABASE,
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
-  // SSL é obrigatório no RDS por padrão
-  ssl: {
-    rejectUnauthorized: false
-  },
+  ssl: buildSslConfig(process.env),
   // Limites conservadores adequados para uma task Fargate com 256 CPU / 512 MB.
   max: 5,
   idleTimeoutMillis: 30_000,
