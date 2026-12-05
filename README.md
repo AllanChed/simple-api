@@ -2,426 +2,397 @@
   <img src="https://media.licdn.com/dms/image/v2/D4D0BAQFqqkJoRRTbvg/company-logo_200_200/B4DZzUkmmOIwAI-/0/1773092891383/kxctecnologia_logo?e=2147483647&v=beta&t=ur-oxF2eamhQF4g4fDQjh6sy1lmH9W7pnOIrNAYOOzg" alt="KXC Tecnologia" width="120" />
 </p>
 
-# simple-api — Desafio Técnico KXC
+# simple-api — Desafio Técnico KXC (Arquiteto de Cloud AWS)
 
-API Node.js + Express conectada ao PostgreSQL, containerizada com Docker e provisionada na AWS via Terraform.
+API Node.js + Express conectada a PostgreSQL, em container, provisionada na AWS com Terraform e entregue por GitHub Actions.
 
----
+> **Estado de referência deste documento:** 05/12/2026, `us-east-1`, conta com o ambiente provisionado e a pipeline verde.
+> Tudo o que está descrito aqui como "existe" foi conferido no código ou na própria AWS. O que não existe está em
+> [Pendências](#10-pendências-e-como-resolver).
 
 ## Sumário
 
-1. [A aplicação](#1-a-aplicação)
-2. [Arquitetura](#2-arquitetura)
-3. [Diagrama](#3-diagrama)
-4. [Erros intencionais identificados](#4-erros-intencionais-identificados)
-5. [Rodando localmente](#5-rodando-localmente)
-6. [Estrutura do repositório](#6-estrutura-do-repositório)
-7. [Pré-requisitos para o deploy](#7-pré-requisitos-para-o-deploy)
-8. [Provisionando a infraestrutura](#8-provisionando-a-infraestrutura)
-9. [Pipeline CI/CD](#9-pipeline-cicd)
-10. [Autoscaling](#10-autoscaling)
-11. [Disaster Recovery](#11-disaster-recovery)
-12. [Decisões de arquitetura e trade-offs](#12-decisões-de-arquitetura-e-trade-offs)
-13. [Estimativa de custos](#13-estimativa-de-custos)
-14. [Pendências conhecidas](#14-pendências-conhecidas)
+1. [Escopo e cobertura do desafio](#1-escopo-e-cobertura-do-desafio)
+2. [Arquitetura (item 5.1)](#2-arquitetura-item-51)
+3. [Decisões e trade-offs](#3-decisões-e-trade-offs)
+4. [Inconsistências do projeto legado](#4-inconsistências-do-projeto-legado)
+5. [Como executar](#5-como-executar)
+6. [Pipeline CI/CD](#6-pipeline-cicd)
+7. [Autoscaling (item 5.2)](#7-autoscaling-item-52)
+8. [Disaster Recovery (item 5.3)](#8-disaster-recovery-item-53)
+9. [Custos e segurança](#9-custos-e-segurança)
+10. [Pendências e como resolver](#10-pendências-e-como-resolver)
+11. [Validação realizada](#11-validação-realizada)
 
 ---
 
-## 1. A aplicação
+## 1. Escopo e cobertura do desafio
 
-API Node.js com três endpoints:
-
-| Endpoint | Resposta |
-|----------|----------|
-| `GET /` | `{ message: "API OK!", request_id: N }` |
-| `GET /health` | `{ status: "healthy" }` — sem dependência de banco |
-| `GET /connect` | Versão do PostgreSQL ou erro 500 |
-
-Configurada inteiramente por variáveis de ambiente. Em produção as credenciais do banco chegam via AWS Secrets Manager — nunca em texto simples.
-
----
-
-## 2. Arquitetura
-
-```
-Internet → ALB (HTTP :80) → ECS Fargate (porta 3000) → RDS PostgreSQL (:5432)
-```
-
-- **VPC isolada** com subnets públicas (ALB) e privadas (ECS + RDS) em 2 AZs.
-- **NAT Gateway** em uma AZ para saída do ECS (pull de imagem ECR, chamadas AWS).
-- **Security Groups** segregados: ALB só fala com ECS na porta 3000; ECS só fala com RDS na 5432.
-- **Secrets Manager** guarda a senha do banco; o ECS injeta via `valueFrom` — não aparece em logs.
-- **ECR** armazena as imagens com lifecycle policy (máx. 10 imagens tagged).
-- **CloudWatch Logs** coleta os logs da aplicação; 9 alarmes monitoram CPU, memória, 5xx, latência e espaço em disco do RDS.
+| Requisito do PDF | Situação | Onde |
+|---|---|---|
+| Containerização com Dockerfile otimizado | Atendido | `application/Dockerfile`: multi-stage, `node:22-alpine`, `npm ci --omit=dev`, `USER node`, `HEALTHCHECK`, `ENTRYPOINT ["node"]` |
+| Infraestrutura 100% em Terraform | Atendido | `infrastructure/`: 22 chamadas de módulo em `main.tf` |
+| Pipeline de build e deploy automáticos | Atendido | `.github/workflows/pipeline.yml` |
+| VPC nova e isolada | Atendido | VPC `10.100.0.0/16`, criada pelo Terraform |
+| **Diferencial:** API Gateway no lugar do ALB (FinOps) | Atendido | API Gateway HTTP API, VPC Link e Cloud Map. O ALB foi removido |
+| **Diferencial:** ECS gerenciado | Atendido | ECS Fargate |
+| **Diferencial:** PostgreSQL no RDS | Atendido | RDS PostgreSQL 18, `db.t4g.micro`, criptografado |
+| **Diferencial:** módulos Terraform | Atendido | `infrastructure/modules/*` |
+| **Diferencial:** Least Privilege | Parcial | Roles separadas e com escopo. Há exceções listadas em [9.2](#92-segurança) |
+| 5.1 Diagrama e decisões | Atendido | [Seção 2](#2-arquitetura-item-51) e [3](#3-decisões-e-trade-offs) |
+| 5.2 Autoscaling | Atendido e implementado | [Seção 7](#7-autoscaling-item-52). Não houve teste de carga |
+| 5.3 Disaster Recovery | Atendido como plano | [Seção 8](#8-disaster-recovery-item-53) e [`docs/disaster-recovery.md`](docs/disaster-recovery.md). A parte entre regiões é proposta, não implementada |
+| Documentar pendências e o que faltou | Atendido | [Seção 10](#10-pendências-e-como-resolver) |
 
 ---
 
-## 3. Diagrama
+## 2. Arquitetura (item 5.1)
+
+### Diagrama
 
 ```mermaid
-flowchart TD
-    Internet(["🌐 Internet"])
+flowchart LR
+    user(["Internet"])
+    gha["GitHub Actions<br/>autentica por OIDC"]
 
-    subgraph AWS["AWS — us-east-1"]
-        subgraph VPC["VPC 10.100.0.0/16"]
+    subgraph aws["AWS us-east-1"]
+        apigw["API Gateway HTTP API<br/>HTTPS, rota default<br/>throttling 50 req/s, burst 100"]
+        cm["Cloud Map<br/>simple-api.local<br/>registros SRV"]
+        ecr["ECR"]
+        svc["Secrets Manager<br/>CloudWatch Logs"]
 
-            subgraph PUB["Subnets Públicas"]
-                IGW["Internet Gateway"]
-                NAT["NAT Gateway"]
-                ALB["ALB\nHTTP :80"]
+        subgraph vpc["VPC 10.100.0.0/16"]
+            igw["Internet Gateway"]
+
+            subgraph pub["Subnets públicas: 10.100.1.0/24 (1a) e 10.100.2.0/24 (1b)"]
+                nat["NAT Gateway<br/>somente na 1a"]
             end
 
-            subgraph PRIV["Subnets Privadas"]
-                ECS["ECS Fargate\nsimple-api :3000"]
-                RDS[("RDS PostgreSQL\n:5432")]
+            subgraph priv["Subnets privadas: 10.100.11.0/24 (1a) e 10.100.12.0/24 (1b)"]
+                vpclink["VPC Link<br/>SG sg-vpc-link"]
+                ecs["ECS Fargate<br/>simple-api, porta 3000<br/>SG sg-ecs"]
+                rds[("RDS PostgreSQL<br/>porta 5432, TLS<br/>SG sg-rds")]
             end
-
-            SG1["SG-ALB\n0.0.0.0/0 → :80"]
-            SG2["SG-ECS\nSG-ALB → :3000"]
-            SG3["SG-RDS\nSG-ECS → :5432"]
         end
-
-        ECR["ECR"]
-        SM["Secrets Manager"]
-        CW["CloudWatch Logs\n+ 9 Alarmes"]
     end
 
-    GHA["GitHub Actions\nOIDC"]
-
-    Internet --> ALB
-    ALB --> ECS
-    ECS --> RDS
-    ECS -- pull imagem --> ECR
-    ECS -- lê senha --> SM
-    ECS -- logs --> CW
-    ECS -- saída HTTPS --> NAT --> Internet
-    GHA -- push imagem --> ECR
-    GHA -- deploy --> ECS
-
-    SG1 -. protege .-> ALB
-    SG2 -. protege .-> ECS
-    SG3 -. protege .-> RDS
+    user -->|"HTTPS 443"| apigw
+    apigw -->|"VPC Link"| vpclink
+    apigw -.->|"DiscoverInstances"| cm
+    vpclink -->|"TCP 3000"| ecs
+    ecs -->|"TCP 5432"| rds
+    ecs -.->|"registra IP e porta"| cm
+    ecs -->|"HTTPS 443"| nat
+    nat --> igw
+    igw --> ecr
+    igw --> svc
+    gha -->|"push da imagem"| ecr
+    gha -->|"nova task definition"| ecs
 ```
 
+### Caminho da requisição, da internet ao banco
+
+1. O cliente chama `https://<api-id>.execute-api.us-east-1.amazonaws.com/...`. O API Gateway termina o TLS e aplica o throttling (50 req/s, burst 100).
+2. A rota `$default` usa uma integração `HTTP_PROXY` por **VPC Link**. As ENIs do VPC Link ficam nas duas subnets privadas.
+3. A URI da integração é o **serviço do Cloud Map**. A cada chamada, o API Gateway consulta o Cloud Map (`DiscoverInstances`) e recebe o IP e a porta das tasks saudáveis.
+4. O VPC Link entrega a requisição à task do ECS Fargate na porta 3000.
+5. A task abre conexão TLS com o RDS na porta 5432. Os containers não têm IP público e o RDS não é acessível pela internet.
+6. Para puxar a imagem do ECR, ler o segredo e enviar logs, a task sai por HTTPS 443 pelo NAT Gateway e pelo Internet Gateway.
+
+### Onde ficam os Security Groups
+
+| Security Group | Protege | Entrada | Saída |
+|---|---|---|---|
+| `simple-api-sg-vpc-link` | ENIs do VPC Link | nenhuma | TCP 3000 para `10.100.0.0/16` |
+| `simple-api-sg-ecs` | Tasks do ECS | TCP 3000 **somente** do `sg-vpc-link` | TCP 5432 para `10.100.0.0/16`; TCP 443 e DNS (53 UDP/TCP) para `0.0.0.0/0` |
+| `simple-api-sg-rds` | Instância RDS | TCP 5432 **somente** do `sg-ecs` | nenhuma |
+
+O Security Group do ALB (`sg-alb`) foi removido junto com o ALB.
+
+### Componentes
+
+| Camada | Recurso | Detalhe |
+|---|---|---|
+| Entrada | API Gateway HTTP API | Stage `$default` com auto deploy, logs de acesso em `/aws/apigateway/simple-api` (7 dias) |
+| Descoberta | Cloud Map | Namespace privado `simple-api.local`, registros **SRV** (a porta vai no registro) e health check customizado, atualizado pelo ECS |
+| Computação | ECS Fargate | 0,25 vCPU e 512 MB por task, circuit breaker com rollback, health check do container em `/health` |
+| Banco | RDS PostgreSQL 18 | `db.t4g.micro`, 20 GB gp3 (cresce até 40 GB), criptografia em repouso, **Single-AZ** na `us-east-1b`, TLS obrigatório (`rds.force_ssl = 1`) |
+| Segredo | Secrets Manager | `/simple-api/db` com usuário, senha e nome do banco. A task lê só a senha, por `valueFrom` |
+| Imagens | ECR | Scan no push, lifecycle de 10 imagens tagged e remoção de untagged após 7 dias |
+| Observabilidade | CloudWatch e SNS | Logs com retenção de 7 dias e 6 alarmes: CPU e memória do ECS, **5xx do API Gateway** (cobre "nenhuma task saudável") e CPU, conexões e disco do RDS. O tópico SNS **ainda não tem assinante** (P1) |
+
 ---
 
-## 4. Erros intencionais identificados
+## 3. Decisões e trade-offs
 
-O repositório original documentava erros propositais para avaliar análise crítica. Todos foram identificados e corrigidos:
+Três eixos: **custo**, **resiliência** e **complexidade**.
 
-| # | Arquivo original | Problema | Correção |
-|---|-----------------|----------|----------|
-| T1 | `rules-sg-alb.json` | Porta HTTP `8080` em vez de `80` | SG-ALB configurado com porta `80` no `main.tf` |
-| T2 | `rules-sg-ecs.json` | Porta `8084` em vez de `3000` (porta real da app) | SG-ECS configurado com porta `3000` |
-| T3 | `config/routes/public.json` | Placeholder `${IGW_ID}` não resolvido | `aws_route` com `gateway_id` real via `module.internet_gateway` |
-| T4 | `config/routes/private.json` | Placeholder `${NAT_GW_ID}` não resolvido | `aws_route` com `nat_gateway_id` real via `module.nat_gateway` |
-| T5 | `infrastructure/main.tf` | `resource "vpc" {}` inválido; arquivo vazio | `main.tf` completo com 23 módulos |
-| T6 | `infrastructure/variables.tf` | Arquivo vazio | Todas as variáveis declaradas |
-| T7 | `infrastructure/outputs.tf` | Arquivo vazio | Outputs principais declarados |
-| T8 | `infrastructure/terraform.tf` | Provider com `region` hardcoded fora do diretório correto | Removido; `versions.tf` com `region = var.region` |
-| T9 | `modules/network/subnet/main.tf` | `map_public_ip_on_launch` declarado mas não aplicado | Adicionado ao recurso `aws_subnet.this` |
-| T10 | `modules/network/vpc/main.tf` | `enable_dns_hostnames` e `enable_dns_support` ausentes | Declarados como `true` |
-| T11 | `config/policies/alb_controller_policy.json` | Policy do EKS LB Controller — incompatível com ECS | Substituída por policies corretas para ECS (Execution + Task Role) |
-| T12 | `modules/network/subnet/ouputs.tf` | Typo no nome do arquivo | Renomeado para `outputs.tf` |
+| Decisão | Por quê | O que se paga |
+|---|---|---|
+| **API Gateway HTTP API + VPC Link + Cloud Map no lugar do ALB** | Elimina o custo fixo do ALB (US$ 16 a US$ 22 por mês, como cita o PDF). O HTTP API cobra por requisição e o 1 milhão inicial costuma estar no Free Tier | Mais peças para operar (3 em vez de 1). Sem health check ativo como o do ALB: a saúde vem do ECS via Cloud Map. Sem WAF (HTTP API não suporta). Limite de 30 s por requisição. Exige registro **SRV**: com registro `A` o gateway não encontra a porta |
+| **ECS Fargate** | Sem servidor para gerenciar, cobrança por task, encaixa em uma API pequena | Custo por vCPU maior que EC2. EKS custaria o plano de controle (cerca de US$ 73 por mês) sem benefício para uma API |
+| **RDS Single-AZ `db.t4g.micro`** | Elegível ao Free Tier e metade do custo do Multi-AZ | Falha da AZ do banco derruba a API até a restauração. Detalhes e RTO em [8](#8-disaster-recovery-item-53) |
+| **Um único NAT Gateway (na 1a)** | Cerca de US$ 33 por mês contra o dobro com um por AZ. VPC endpoints não compensam neste volume (4 endpoints de interface somam US$ 29 a US$ 58 por mês) | Ponto único de falha para a saída das tasks: se a 1a cair, tasks novas na 1b não puxam imagem nem leem o segredo |
+| **1 task como mínimo do autoscaling** | Custo mínimo | Uma task só: uma falha causa indisponibilidade de 1 a 2 minutos até a substituta se registrar. Com mínimo 2 em AZs distintas, não |
+| **Secrets Manager (US$ 0,40 por mês)** | Suporta rotação e auditoria | O Parameter Store SecureString seria gratuito. A rotação automática não está configurada |
+| **Módulos Terraform locais** | Reuso e legibilidade | 22 chamadas no `main.tf`: a composição fica longa |
+| **Terraform fora da pipeline** | Decisão do projeto: a pipeline cuida só do que muda a cada commit (imagem e deploy). Infra muda raramente e com revisão humana | Sem `plan` automático em PR: quem aplica precisa ter acesso à AWS e a senha do banco. O state fica no S3, versionado, criptografado e com lock no DynamoDB |
+| **OIDC em vez de chaves de acesso** | Sem credencial de longa duração no GitHub | Exige o OIDC Provider na conta e o `sub` correto na trust policy (ver [5](#5-como-executar)) |
 
 ---
 
-## 5. Rodando localmente
+## 4. Inconsistências do projeto legado
+
+O PDF pede para tratar o repositório como um sistema legado e identificar inconsistências propositais. Comparei cada arquivo do upstream
+([SuporteKXC/simple-api](https://github.com/SuporteKXC/simple-api)) com este repositório. Dos 60 arquivos do upstream, 24 permanecem idênticos, 15 foram alterados e 21 foram removidos
+(os módulos de ALB, o `parameter-store`, a pasta `config/`, `environments/` e o arquivo com erro de digitação, que ficaram sem uso depois das decisões de arquitetura).
+
+| # | Onde (upstream) | Problema | Tratamento |
+|---|---|---|---|
+| 1 | `config/security_rules/rules-sg-alb.json` | Entrada em **8080**, que não casa com o listener HTTP 80 usado na composição, regra extra de 443 e saída `-1` (tudo) | Regras refeitas no `main.tf`. O ALB depois saiu da arquitetura e o arquivo foi removido |
+| 2 | `config/security_rules/rules-sg-ecs.json` | Porta **8084**, mas a aplicação escuta em **3000** (`API_PORT`). Placeholder `${ALB_SG_ID}` | SG do ECS com porta 3000, origem por referência de SG |
+| 3 | `config/routes/public.json` e `private.json` | Placeholders `${IGW_ID}` e `${NAT_GW_ID}` que nenhum código resolve | Rotas criadas por `aws_route` apontando para as saídas dos módulos de IGW e NAT. Nenhum `.tf` lia esses JSONs, e eles foram removidos |
+| 4 | `main.tf`, `variables.tf`, `outputs.tf` | Arquivos **vazios** (0 bytes) | Composição escrita do zero |
+| 5 | `modules/network/subnet/main.tf` | `map_public_ip_on_launch` é declarada como variável e **nunca aplicada** | Atributo aplicado em `aws_subnet` |
+| 6 | `modules/network/vpc/main.tf` | `enable_dns_support` e `enable_dns_hostnames` não definidos (hostnames fica desligado) | Ambos ligados. São exigidos se endpoints de VPC com DNS privado forem adicionados |
+| 7 | `modules/network/subnet/ouputs.tf` | Nome do arquivo com erro de digitação | Renomeado para `outputs.tf` |
+| 8 | `config/policies/alb_controller_policy.json` | Policy do **AWS Load Balancer Controller do EKS**, sem uso no ECS | Removida |
+| 9 | `application/package.json` | `main` aponta para `index.js`, que não existe (o código está em `src/index.js`) | Corrigido, com scripts `test` e `lint` |
+| 10 | `application/src/index.js` | Um `new Client()` por requisição e `client.end()` **só no caminho de sucesso**: em erro de query a conexão vaza. Sem tratamento de `SIGTERM`. Sem endpoint de saúde | `pg.Pool` (máx. 5), shutdown gracioso, `/health` sem dependência do banco |
+| 11 | `environments/dev.tfvars`, `hml.tfvars`, `prod.tfvars` | Incompletos: com o `variables.tf` vazio, citam variáveis que ninguém declara (`environment`, `tags_*`, nomes de subnet) | Substituídos por um único `terraform.tfvars`. **Há um só ambiente**; multi-ambiente ficou fora do escopo |
+| 12 | `infrastructure/README.md` e `modules/security/parameter-store` | Citam Parameter Store e uma raiz "a completar" | O módulo `parameter-store` nunca foi usado (o segredo está no Secrets Manager) e foi removido. **O README da pasta `infrastructure/` ainda é o texto do upstream e está desatualizado** (P11) |
+
+**Defeito introduzido por mim e corrigido:** os alarmes de RDS usavam `aws_db_instance.this.id`, que é o ID de recurso (`db-7OF35…`), enquanto as métricas do CloudWatch usam o identificador `simple-api-postgres`. Resultado: 0 pontos de dado, dois alarmes em `ALARM` sem motivo real e dois que nunca disparariam. Agora usam o identificador (saída `db_instance_identifier`) e os 6 alarmes estão em `OK`.
+
+---
+## 5. Como executar
+
+### 5.1 Localmente
 
 ```bash
 cd application
-
-# Sobe API + PostgreSQL (não precisa de nada na AWS)
-docker compose up --build
-
-# Testar
-curl http://localhost:3000/
-curl http://localhost:3000/health
-curl http://localhost:3000/connect
-
-# Parar
+npm ci && npm test                   # 14 testes
+docker compose up --build            # API + PostgreSQL
+curl http://localhost:3000/          # {"message":"API OK!", ...}
+curl http://localhost:3000/health    # {"status":"healthy", ...}
+curl http://localhost:3000/connect   # versão do PostgreSQL
 docker compose down -v
 ```
 
-Variáveis de ambiente têm defaults no `docker-compose.yml`. Para sobrescrever, crie `application/.env`:
+O `docker-compose.yml` define `DB_SSL=false`, porque o PostgreSQL local não tem TLS (o RDS tem e exige). Veja as variáveis em [`application/README.md`](application/README.md).
 
-```bash
-DB_PASSWORD=outra_senha
-API_PORT=8080
-```
+> **Verificado e não verificado:** `npm test`, o build da imagem e a validação do `docker compose config` foram executados. O `docker compose up` **não foi executado**, porque o Docker Desktop da máquina usada não tem o backend de virtualização (WSL) habilitado. O caminho da conexão com o banco foi validado direto no RDS (ver [11](#11-validação-realizada)).
 
----
-
-## 6. Estrutura do repositório
-
-```
-simple-api/
-├── application/
-│   ├── src/index.js          # API: /, /health, /connect  |  pg.Pool  |  graceful shutdown
-│   ├── Dockerfile            # multi-stage · USER node · ENTRYPOINT node · HEALTHCHECK
-│   ├── .dockerignore
-│   ├── docker-compose.yml    # API + PostgreSQL local
-│   └── package.json
-│
-├── infrastructure/
-│   ├── versions.tf           # provider AWS + backend S3
-│   ├── main.tf               # composição dos módulos
-│   ├── variables.tf
-│   ├── outputs.tf
-│   ├── terraform.tfvars      # valores do desafio — preencha github_org e tf_state_bucket
-│   └── modules/
-│       ├── ecr/
-│       ├── ecs/              # cluster · task def · service · autoscaling
-│       ├── rds/
-│       ├── secrets-manager/
-│       ├── iam-github-oidc/  # role OIDC para a pipeline
-│       ├── monitoring/       # 9 alarmes CloudWatch + SNS
-│       ├── network/
-│       │   ├── vpc/  subnet/  internet-gateway/  nat-gateway/
-│       │   ├── route/  route-table/  route-table-association/
-│       │   ├── alb/  target-group/  listener/
-│       └── security/
-│           ├── security-group/  iam-role/  parameter-store/
-│
-├── .github/workflows/
-│   ├── ci.yml           # lint + node --check + hadolint + terraform validate
-│   ├── build-push.yml   # build Docker + push ECR (push na main)
-│   ├── deploy.yml       # atualiza task definition + wait-for-stability
-│   └── terraform.yml    # plan (PR) + apply (merge na main)
-│
-└── docs/
-    └── disaster-recovery.md
-```
-
----
-
-## 7. Pré-requisitos para o deploy
-
-- AWS CLI configurado com permissões suficientes
-- Terraform >= 1.5
-- Bucket S3 e tabela DynamoDB para o state (criar uma vez):
+### 5.2 Pré-requisitos na AWS (uma vez por conta)
 
 ```bash
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-BUCKET="simple-api-tfstate-${ACCOUNT}"
 
-aws s3api create-bucket --bucket "$BUCKET" --region us-east-1
-aws s3api put-bucket-versioning --bucket "$BUCKET" \
-  --versioning-configuration Status=Enabled
-aws s3api put-bucket-encryption --bucket "$BUCKET" \
-  --server-side-encryption-configuration \
-  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
-aws s3api put-public-access-block --bucket "$BUCKET" \
-  --public-access-block-configuration \
-  "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
-
-aws dynamodb create-table \
-  --table-name simple-api-tfstate-lock \
+# Bucket do state (versionado, criptografado, sem acesso público) e tabela de lock
+aws s3api create-bucket --bucket "simple-api-tfstate-${ACCOUNT}" --region us-east-1
+aws s3api put-bucket-versioning --bucket "simple-api-tfstate-${ACCOUNT}" --versioning-configuration Status=Enabled
+aws s3api put-bucket-encryption --bucket "simple-api-tfstate-${ACCOUNT}" \
+  --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+aws s3api put-public-access-block --bucket "simple-api-tfstate-${ACCOUNT}" \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws dynamodb create-table --table-name simple-api-tfstate-lock \
   --attribute-definitions AttributeName=LockID,AttributeType=S \
-  --key-schema AttributeName=LockID,KeyType=HASH \
-  --billing-mode PAY_PER_REQUEST \
-  --region us-east-1
+  --key-schema AttributeName=LockID,KeyType=HASH --billing-mode PAY_PER_REQUEST --region us-east-1
+
+# OIDC Provider do GitHub (global por conta)
+aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
 ```
 
-- OIDC Provider do GitHub (uma vez por conta):
+### 5.3 Provisionar
 
-```bash
-aws iam create-open-id-connect-provider \
-  --url https://token.actions.githubusercontent.com \
-  --client-id-list sts.amazonaws.com \
-  --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1
+O state fica no S3. O bloco `backend "s3" {}` está em `versions.tf` e os valores em `infrastructure/backend.hcl` (um arquivo por conta ou região; não tem segredos). Ajuste o `bucket` do `backend.hcl` para o da sua conta.
+
+Preencha `infrastructure/terraform.tfvars`. **Atenção ao `sub` do OIDC:** repositórios criados depois de 15/07/2026 usam o formato imutável
+`repo:<dono>@<id_dono>/<repo>@<id_repo>:ref:refs/heads/main`. Pegue os IDs em `https://api.github.com/repos/<dono>/<repo>` (`owner.id` e `id`) e informe:
+
+```hcl
+github_org     = "AllanChed"
+github_repo    = "simple-api"
+github_org_id  = "97426808"     # owner.id
+github_repo_id = "1475966697"   # id do repositório
+github_branch  = "main"
+alert_email    = "voce@exemplo.com"   # quem recebe os alarmes (sem isso, ninguém é avisado)
 ```
 
----
-
-## 8. Provisionando a infraestrutura
+Sem os IDs, o módulo gera o formato antigo (`repo:<dono>/<repo>:...`) e o login por OIDC falha com `Not authorized to perform sts:AssumeRoleWithWebIdentity`.
 
 ```bash
 cd infrastructure
-
-# 1. Preencha terraform.tfvars com seu github_org e tf_state_bucket
-
-# 2. Init com backend remoto
-terraform init \
-  -backend-config="bucket=simple-api-tfstate-${ACCOUNT}" \
-  -backend-config="key=simple-api/terraform.tfstate" \
-  -backend-config="region=us-east-1" \
-  -backend-config="dynamodb_table=simple-api-tfstate-lock" \
-  -backend-config="encrypt=true"
-
-# 3. Plan (a senha do banco nunca vai no tfvars)
-export TF_VAR_db_password="sua_senha_segura"
+export TF_VAR_db_password='<senha forte>'            # nunca no tfvars; guarde em um cofre
+terraform init "-backend-config=backend.hcl"          # aspas: o PowerShell separa o argumento no ponto
 terraform plan
-
-# 4. Apply
 terraform apply
-
-# 5. URLs e nomes após o apply
-terraform output
+terraform output github_actions_role_arn              # usar como AWS_ROLE_ARN
+terraform output api_gateway_url
 ```
 
-Outputs relevantes:
+> **Cuidado ao aplicar:** a senha digitada em `TF_VAR_db_password` vira a senha do RDS e do segredo. Rode `terraform plan` antes e **não aplique** se o plano citar `aws_db_instance` ou `secretsmanager_secret_version` sem que você queira trocar a senha.
 
-| Output | Uso |
-|--------|-----|
-| `api_url` | URL pública — teste com `curl $(terraform output -raw api_url)/health` |
-| `ecr_repository_url` | URL do ECR para o `docker push` |
-| `github_actions_role_arn` | Configure como `AWS_ROLE_ARN` nos GitHub Secrets |
+Na primeira aplicação, o serviço ECS sobe com a imagem `placeholder:latest` e não fica saudável. Isso se resolve no primeiro deploy da pipeline (próxima seção).
 
 ---
+## 6. Pipeline CI/CD
 
-## 9. Pipeline CI/CD
-
-### Fluxo automático
+Arquivo único: `.github/workflows/pipeline.yml`. Dispara em **push na `main`** e em **PR para a `main`**.
 
 ```
-push na main (application/**)
-  └─► build-push.yml
-        ├── autentica na AWS via OIDC (sem Access Keys)
-        ├── docker build --target release
-        ├── push ECR com tag sha-<SHORT_SHA> e :latest
-        └── salva URI como artefato
-              └─► deploy.yml
-                    ├── baixa task definition atual do ECS
-                    ├── substitui a imagem pelo novo SHA
-                    ├── registra nova revisão
-                    └── wait-for-service-stability
-                          ├── ✅ deploy concluído
-                          └── ❌ circuit breaker reverte automaticamente
+ci  ─►  build-push  ─►  deploy          (build-push e deploy só rodam em push na main)
 ```
 
-### GitHub Secrets necessários
+| Job | O que faz |
+|---|---|
+| `ci` | `npm ci`, `node --check src/index.js`, `npm test` (**14 testes** no Node 22) e `hadolint` no Dockerfile. Roda também em PR |
+| `build-push` | Assume a role por OIDC, loga no ECR, faz o build do estágio `release` e publica `sha-<8 primeiros caracteres do commit>` e `latest`, com cache do GitHub Actions |
+| `deploy` | Lê a task definition mais recente da família `simple-api-service`, troca a imagem pela do commit, registra a nova revisão e atualiza o serviço, esperando a estabilidade (`wait-for-service-stability`) |
 
-| Secret | Valor |
-|--------|-------|
-| `AWS_ROLE_ARN` | Output `github_actions_role_arn` do Terraform |
-| `DB_PASSWORD` | Senha do PostgreSQL |
-| `TF_STATE_BUCKET` | Nome do bucket S3 |
-| `TF_LOCK_TABLE` | `simple-api-tfstate-lock` |
+**Secret necessário:** `AWS_ROLE_ARN`. Os demais secrets que existiram (`DB_PASSWORD`, `TF_STATE_BUCKET`, `TF_LOCK_TABLE`) não são mais usados e podem ser apagados.
 
-### Terraform via PR
-
-Qualquer alteração em `infrastructure/**` num PR executa `terraform plan` e posta o resultado como comentário. O apply só ocorre após merge na `main`.
-
----
-
-## 10. Autoscaling
-
-ECS Service Auto Scaling com **Target Tracking** em duas métricas:
-
-| Configuração | Valor |
-|-------------|-------|
-| Mínimo de tasks | 1 |
-| Máximo de tasks | 3 |
-| Métrica principal | CPU — alvo 60% |
-| Métrica complementar | Memória — alvo 70% |
-| Scale-out cooldown | 60 s |
-| Scale-in cooldown | 300 s |
-
-**Como o roteamento acompanha o scaling:** o ALB usa Target Group do tipo `ip`. Quando o ECS Fargate adiciona uma nova task, ela registra seu IP diretamente no Target Group assim que o health check `GET /health` retornar HTTP 200. Não há configuração manual — o registro e o cancelamento são automáticos.
-
-**Deployment circuit breaker:** se um deploy criar tasks que não ficam saudáveis dentro do grace period (60 s), o ECS reverte automaticamente para a task definition anterior.
-
----
-
-## 11. Disaster Recovery
-
-**Objetivos:** RPO ≤ 24h · RTO ≤ 4h
-
-| Componente | Mecanismo | RPO | RTO |
-|------------|-----------|-----|-----|
-| Banco (RDS) | Backups automáticos 7 dias + PITR | ≤ 24h | 60–120 min |
-| Aplicação (ECS) | Circuit breaker + substituição automática de tasks | 0 | < 2 min |
-| Imagem Docker | Tags imutáveis por SHA no ECR (10 imagens retidas) | 0 | < 5 min |
-| Infraestrutura | State S3 versionado + `terraform apply` | 0 (code) | 20–40 min |
-| Secrets | Secrets Manager (recovery window configurável) | 0 (code) | < 5 min |
-
-**Restaurar o banco após falha:**
+**Rollback:** o circuit breaker do ECS reverte sozinho um deploy que não estabiliza. Para voltar manualmente a uma revisão anterior (não há `workflow_dispatch`):
 
 ```bash
-# 1. Listar snapshots disponíveis
-aws rds describe-db-snapshots \
-  --db-instance-identifier simple-api-postgres \
-  --query 'DBSnapshots[*].[DBSnapshotIdentifier,SnapshotCreateTime]'
-
-# 2. Restaurar
-aws rds restore-db-instance-from-db-snapshot \
-  --db-instance-identifier simple-api-postgres-restored \
-  --db-snapshot-identifier <snapshot-id> \
-  --db-subnet-group-name simple-api-postgres-subnet-group \
-  --vpc-security-group-ids <sg-rds-id>
-
-# 3. Atualizar o secret com o novo endpoint
-aws secretsmanager update-secret \
-  --secret-id /simple-api/db \
-  --secret-string '{"username":"simpleapi","password":"...","dbname":"simpleapi"}'
-
-# 4. Novo deploy do ECS para reconectar
-aws ecs update-service \
-  --cluster simple-api-cluster \
-  --service simple-api-service \
-  --force-new-deployment
+aws ecs update-service --cluster simple-api-cluster --service simple-api-service \
+  --task-definition simple-api-service:<revisão>
 ```
 
-**Recriar em outra região:** altere `region` no `terraform.tfvars`, ajuste os CIDRs se necessário e reaplique. Toda a infraestrutura é recriada a partir do código.
+---
 
-**Multi-AZ RDS:** desabilitado por padrão (custo ~$12,50/mês a mais). Para habilitar, adicione `rds_multi_az = true` no `terraform.tfvars`. Com Multi-AZ o RTO cai para 1–2 minutos em caso de falha de AZ.
+## 7. Autoscaling (item 5.2)
+
+### Estratégia implementada
+
+**ECS Service Auto Scaling com Target Tracking** (Application Auto Scaling), com duas políticas. Valores conferidos na AWS:
+
+| Parâmetro | Valor |
+|---|---|
+| Mínimo e máximo de tasks | **1** e **3** |
+| Política de CPU | `ECSServiceAverageCPUUtilization`, alvo **60%** |
+| Política de memória | `ECSServiceAverageMemoryUtilization`, alvo **70%** |
+| Cooldown de scale-out | **60 s** |
+| Cooldown de scale-in | **300 s** |
+
+**Thresholds:** no Target Tracking eles não são digitados. A AWS cria os alarmes do CloudWatch a partir do alvo. Comportamento documentado: o scale-out dispara quando a média passa do alvo por cerca de 3 minutos seguidos, e o scale-in só depois de cerca de 15 minutos abaixo do alvo, com uma margem. Com duas políticas, basta **uma** pedir scale-out para escalar, mas o scale-in exige que **ambas** concordem. Isso evita oscilação.
+
+**Por que CPU e memória e não requisições por target:** `ALBRequestCountPerTarget` exige um ALB, que foi removido por custo. A API é leve e o gargalo previsível é CPU. A memória cobre vazamento ou crescimento do pool.
+
+**Por que o teto é 3:** cada task usa até 5 conexões (`pg.Pool`), então 3 tasks usam até 15. O `db.t4g.micro` aceita bem mais que isso, e o alarme de conexões do RDS está em 60.
+
+### Como o roteamento acompanha o scaling
+
+1. O ECS inicia a task e, quando o container fica saudável, **registra o IP e a porta 3000 no Cloud Map** como um registro SRV.
+2. O API Gateway chama `DiscoverInstances` e distribui as requisições entre as instâncias **saudáveis** que recebe. Nenhuma configuração manual é necessária.
+3. No scale-in, o ECS **remove a instância do Cloud Map** e envia `SIGTERM` à task. A aplicação para de aceitar conexões, fecha o pool e sai (limite de 10 s).
+4. Durante deploys, `minimumHealthyPercent = 100` e `maximumPercent = 200` fazem o serviço subir a task nova antes de derrubar a antiga.
+
+### Limites reais
+
+- **Não fiz teste de carga.** Os números acima são a configuração aplicada, não um comportamento medido.
+- Com mínimo 1, a API fica fora do ar por 1 a 2 minutos se a única task falhar. Subir o mínimo para 2 (uma por AZ) elimina isso por cerca de US$ 9 por mês.
+- O teto de `maximumPercent = 200` com `desired = 1` permite no máximo 2 tasks durante um deploy. Uma task antiga que sobra de um deploy interrompido bloqueia o deploy seguinte (aconteceu durante a troca do ALB pelo Cloud Map; foi resolvido parando a task órfã).
 
 ---
 
-## 12. Decisões de arquitetura e trade-offs
+## 8. Disaster Recovery (item 5.3)
 
-### ALB em vez de API Gateway
+Plano completo, com procedimentos e checklist de teste, em **[`docs/disaster-recovery.md`](docs/disaster-recovery.md)**. Resumo:
 
-O desafio cita API Gateway como **diferencial FinOps** — não como requisito. A arquitetura alvo definida no `infrastructure/README.md` usa ALB.
+| Cenário | RPO | RTO | Situação |
+|---|---|---|---|
+| Falha de task | 0 | 1 a 2 min | Implementado (ECS substitui a task) |
+| Deploy ruim | 0 | alguns minutos | Implementado (circuit breaker com rollback) |
+| Erro lógico no banco (`DROP`, dado corrompido) | poucos minutos | 30 a 60 min | Implementado (PITR por 7 dias) |
+| Perda da AZ do banco (`us-east-1b`) | ~5 min | 45 a 90 min | Procedimento documentado, restauração manual |
+| Perda da AZ `us-east-1a` (NAT e task) | 0 | 15 a 30 min | Exige recriar o NAT na 1b (manual) |
+| Perda da região `us-east-1` | **não recuperável hoje** | 2 a 4 h | **Proposto:** replicar backups para `us-east-2` |
+| Perda ou corrupção do state | 0 | minutos | Implementado (S3 versionado) |
 
-Para volumes baixos (< 1M req/mês), API Gateway HTTP API + VPC Link + NLB custaria ~$7,60/mês a mais do que o ALB sozinho. O benefício real do API Gateway aparece quando você precisa de throttling nativo, autenticação gerenciada, múltiplos backends ou caching — funcionalidades que estão fora do escopo desta API.
+Estimativas de RTO não foram medidas e precisam ser confirmadas em um exercício de DR. O RPO do banco se apoia no PITR: a AWS publica o `LatestRestorableTime`, que na consulta de 05/12/2026 estava a poucos minutos do horário atual.
 
-A integração com API Gateway pode ser adicionada colocando o ALB como interno e um NLB como backend do VPC Link, sem alterar o código da aplicação.
+**State do Terraform:** fica no S3 (versionado, criptografado, com lock no DynamoDB). Se um pply corromper o state, a versão anterior é recuperável pelo versionamento do bucket. O state continua contendo a senha do banco em texto claro, por isso o bucket não pode ser aberto.
 
-### NAT Gateway único
-
-Um NAT em `us-east-1a` cobre as duas AZs do ECS para pull de imagem e chamadas à API AWS. Em produção com requisito de HA, o correto seria um NAT por AZ (~$32/mês cada) ou VPC Endpoints para ECR e Secrets Manager (elimina o NAT para tráfego AWS, mantendo o custo de endpoint por hora).
-
-### RDS Single-AZ
-
-Reduz o custo em ~$12,50/mês comparado ao Multi-AZ. Para o desafio é suficiente. O suporte a Multi-AZ está implementado — basta adicionar `rds_multi_az = true` no `terraform.tfvars`.
-
-### `pg.Pool` em vez de `pg.Client`
-
-O código original criava uma nova conexão TCP por request (`new Client()`). Substituído por pool com `max: 5` — adequado para uma task Fargate de 256 CPU / 512 MB, e abaixo do limite de ~87 conexões do `db.t4g.micro`.
-
-### `ENTRYPOINT ["node"]` em vez de `CMD ["npm", "start"]`
-
-`npm` como PID 1 não repassa SIGTERM ao Node.js. Com `ENTRYPOINT ["node"]`, o processo recebe o sinal diretamente e o handler `process.on('SIGTERM')` encerra conexões em aberto antes de sair.
+**Recriar em outra região ou conta com o mesmo código:** é possível alterando `region`, as AZs e `project_name` (nomes de IAM são globais por conta). Os pontos que não são portáveis hoje estão listados em `docs/disaster-recovery.md`.
 
 ---
 
-## 13. Estimativa de custos
+## 9. Custos e segurança
 
-Ambiente do desafio (`us-east-1`, carga leve):
+### 9.1 Custos
 
-| Recurso | Especificação | Custo/mês |
-|---------|--------------|-----------|
-| ALB | 1 ALB + ~1 LCU | ~$17,00 |
-| NAT Gateway | 1 NAT + ~5 GB dados | ~$36,00 |
-| ECS Fargate | 1 task × 0,25 vCPU × 0,5 GB × 720h | ~$8,50 |
-| RDS PostgreSQL | db.t4g.micro · 20 GB gp3 · Single-AZ | ~$12,50 |
-| ECR | 1 GB armazenamento | ~$0,10 |
-| Secrets Manager | 1 secret | ~$0,40 |
-| CloudWatch Logs | 5 GB ingestão + alarmes | ~$3,50 |
-| **Total** | | **~$78/mês** |
+Estimativa mensal em `us-east-1`, com preços de lista e carga leve. Confirme no AWS Pricing Calculator antes de usar como orçamento.
 
-**Maior custo:** NAT Gateway (~46%). Para reduzir, as alternativas são VPC Endpoints para ECR/Secrets Manager (~$29/mês em endpoints, sem cobrança por GB) ou, apenas em dev, usar `assign_public_ip = true` nas tasks ECS (elimina o NAT, mas expõe os containers à internet).
+| Recurso | Custo aproximado | Free Tier |
+|---|---|---|
+| NAT Gateway | US$ 33 mais US$ 0,045 por GB | Não |
+| ECS Fargate (1 task, 0,25 vCPU, 0,5 GB) | US$ 9 | Não |
+| RDS `db.t4g.micro` e 20 GB gp3 | US$ 14 | Sim (conforme o plano da conta) |
+| API Gateway HTTP API | US$ 1 por milhão de requisições | Sim (1 milhão inicial, conforme o plano da conta) |
+| Cloud Map, Secrets Manager, CloudWatch, ECR | US$ 3 a 5 | Parcial |
+| **Total sem Free Tier** | **cerca de US$ 60** | |
+| **Total com Free Tier aplicável** | **cerca de US$ 45** | |
+
+O ALB custaria mais US$ 16 a US$ 22 por mês. O que resta de custo fixo é o **NAT Gateway**, que o Free Tier não cobre. Alternativas e por que não foram adotadas estão em [3](#3-decisões-e-trade-offs).
+
+### 9.2 Segurança
+
+| Controle | Estado |
+|---|---|
+| Containers sem IP público, RDS fora da internet | Sim |
+| SGs por referência (`sg-ecs` só aceita o `sg-vpc-link`; `sg-rds` só aceita o `sg-ecs`) | Sim |
+| RDS criptografado, TLS obrigatório, `publicly_accessible = false` | Sim |
+| Senha só no Secrets Manager e em `TF_VAR_db_password`, nunca no Git | Sim. A varredura do histórico (36 commits, todas as branches) não achou credenciais |
+| Role da pipeline por OIDC, restrita ao repositório **e à branch `main`** | Sim |
+| Task role sem permissões, execution role limitada a **um** segredo | Sim |
+| Imagem sem root, scan de vulnerabilidade no push ao ECR | Sim |
+| **Exceções ao Least Privilege** | A role da pipeline ainda tem permissões do state no S3 e DynamoDB que ela não usa. `ecs:UpdateService` e `ecs:Describe*` estão com `Resource: *` (poderiam ser restritas ao serviço). `iam:PassRole` não tem a condição `iam:PassedToService` |
+| API Gateway sem autenticação | A API é pública por definição do desafio. Sem WAF (HTTP API não suporta). CORS `*` |
+| TLS do banco | Ligado e exigido pelo RDS. **A validação do certificado existe e foi testada contra o RDS real**, mas está desligada por padrão (`DB_SSL_CA_FILE`). Ligá-la em produção é a pendência P3 |
 
 ---
 
-## 14. Pendências conhecidas
+## 10. Pendências e como resolver
 
-| Item | Situação |
-|------|----------|
-| **HTTPS** | Listener em HTTP:80. Em produção, adicionar certificado ACM + listener HTTPS:443 |
-| **Testes automatizados** | `npm test` retorna exit 0 sem testes reais. Implementar com Jest/Supertest |
-| **Rotação automática de senha** | Configurar `aws_secretsmanager_secret_rotation` com Lambda gerenciada pela AWS |
-| **Domínio customizado** | API exposta pelo DNS do ALB. Adicionar Route 53 + registro A alias |
-| **Multi-AZ RDS** | Desabilitado por custo. Habilitar com `rds_multi_az = true` para HA real |
+Ordenadas por impacto. O que já foi corrigido (state remoto, alarmes, TLS configurável, testes e limpeza dos resíduos do ALB) saiu desta lista e está em [4](#4-inconsistências-do-projeto-legado) e [11](#11-validação-realizada).
+
+| # | Pendência | Impacto | Como resolver |
+|---|---|---|---|
+| P1 | **Ninguém é avisado dos alarmes.** O tópico SNS `simple-api-alerts` existe, mas não tem assinante (`alert_email` não está definido) | Os 6 alarmes mudam de estado em silêncio. A detecção depende de alguém olhar o console | Definir `alert_email` no `terraform.tfvars`, aplicar e confirmar o e-mail de inscrição do SNS |
+| P2 | **Sem DR entre regiões.** Nenhuma cópia de backup ou de imagem sai de `us-east-1` | Falha regional perde todos os dados | `aws_db_instance_automated_backups_replication` e `aws_ecr_replication_configuration` para `us-east-2` (esboço em [`docs/disaster-recovery.md`](docs/disaster-recovery.md)) |
+| P3 | **Validação do certificado do banco desligada em produção.** O código e o bundle de CAs existem e foram testados no RDS real, mas a variável `DB_SSL_CA_FILE` não está na task definition | A conexão é cifrada, mas não autentica o servidor (um MITM dentro da VPC passaria) | Adicionar `DB_SSL_CA_FILE=/app/src/certs/rds-global-bundle.pem` às variáveis do módulo ECS e fazer um deploy. Revisar o bundle quando a AWS rotacionar a CA |
+| P4 | **Versão do PostgreSQL não fixada** (`engine_version` está comentado). Está em 18.3. O módulo RDS não aceita `snapshot_identifier` nem expõe `multi_az` | Recriar o banco pode trazer outra versão. Não dá restaurar um snapshot pelo próprio Terraform | Fixar a versão e adicionar `snapshot_identifier` e `multi_az` ao módulo |
+| P5 | **Resiliência no mínimo:** 1 task, 1 NAT, RDS Single-AZ | Cada um é um ponto único de falha | `autoscaling_min_capacity = 2`, um NAT por AZ, `multi_az = true`. Cada passo custa dinheiro; decidir pelo valor do SLA |
+| P6 | **Pipeline:** sem `concurrency`, região e nomes fixos no arquivo, sem `workflow_dispatch`, Terraform fora dela | Deploys sobrepostos, difícil reaproveitar em outra região, rollback só pela CLI | `concurrency: group: deploy`, mover região e nomes para `vars` do repositório, adicionar `workflow_dispatch` com a revisão a restaurar |
+| P7 | **A API não trata o evento `error` do pool.** Uma conexão ociosa que cai pode derrubar o processo | O ECS recria a task, mas há uma interrupção curta, por exemplo depois de restaurar o banco | `pool.on('error', ...)` registrando o erro sem encerrar o processo |
+| P8 | **Endurecer para produção:** `recovery_window_in_days = 0` no segredo, `skip_final_snapshot = true`, `deletion_protection = false`, tags de ECR `MUTABLE` (e `latest` móvel) | Exclusão acidental é definitiva | Janela de 7 dias, snapshot final, proteção contra exclusão, tags imutáveis (e deixar de publicar `latest`) |
+| P9 | **Domínio e autenticação:** sem domínio próprio, certificado ACM nem autorizador na API | URL padrão do API Gateway, sem controle de acesso | Domínio customizado com ACM e Route 53. JWT ou IAM authorizer se a API deixar de ser pública |
+| P10 | **Rotação da senha do banco** não está configurada | Senha estática | `aws_secretsmanager_secret_rotation` com a Lambda gerenciada para PostgreSQL |
+| P11 | **`infrastructure/README.md` está desatualizado.** É o texto do desafio original: fala de ALB, `main.tf` vazio e `environments/` | Contradiz o código | Substituir por uma página curta que aponte para este README |
+| P12 | **Exceções ao Least Privilege** (seção 9.2): a role da pipeline mantém permissões de state em S3 e DynamoDB que não usa, `ecs:*` com `Resource: *` e `iam:PassRole` sem `PassedToService` | Permissões maiores que o necessário | Remover as permissões de state, restringir ao ARN do serviço e adicionar a condição |
+| P13 | **Backend com parâmetro obsoleto:** `dynamodb_table` gera aviso no Terraform atual, que recomenda `use_lockfile`. E `docker compose up` não foi executado (falta o WSL no Docker Desktop da máquina de teste) | O aviso não quebra nada hoje. O compose foi validado só por `docker compose config` | Migrar para `use_lockfile` ao exigir Terraform 1.10 ou mais novo. Habilitar o WSL e executar o compose |
+| P14 | **Secrets antigos no GitHub** (`DB_PASSWORD`, `TF_STATE_BUCKET`, `TF_LOCK_TABLE`) não são mais usados pela pipeline | Segredo guardado sem necessidade | Apagar em Settings, Secrets and variables, Actions |
+
+---
+
+## 11. Validação realizada
+
+Evidências desta revisão (05/12/2026). A coluna "Onde" diz de onde veio cada resultado.
+
+| Área | O que foi verificado | Resultado | Onde |
+|---|---|---|---|
+| Aplicação | `node --check` e `npm ci` em cópia limpa | OK | Local (Node 26) |
+| Aplicação | `npm test`: 14 testes (9 de TLS, 5 de fumaça da API) | 14 passam | Local e no CI (Node 22) |
+| Aplicação | Testes detectam defeito: 3 alterações propositais no `db-config.js` | As 3 foram detectadas | Local |
+| Imagem | `docker build --target release` | OK. Usuário `node`, `ENTRYPOINT node`, healthcheck, bundle de CAs idêntico ao do repositório, sem a pasta `test/` | Local |
+| Terraform | `fmt`, `validate` e `plan` antes do apply | Diferenças exatamente as esperadas (alarmes e `sg_alb`). Não tocou ECS, API Gateway, VPC, IAM nem ECR | Local |
+| Terraform | `plan` depois do apply | Sem drift | Local |
+| State | Migração para o S3 | 62 instâncias, recursos e saídas idênticos ao backup. Objeto criptografado e versionado | Local e AWS |
+| Alarmes | Estado depois do apply | Os 6 em `OK`, os de RDS com a dimensão `simple-api-postgres` | AWS |
+| Pipeline | Run 20 | `ci`, `build-push` e `deploy` com sucesso | GitHub Actions |
+| Produção | Revisão `:12`, imagem `sha-2984f0a6`, 1 task `HEALTHY`, 1 instância `HEALTHY` no Cloud Map | OK | AWS |
+| Produção | `GET /`, `/health` e `/connect` pelo API Gateway | 200 nos três. `/connect` devolve `PostgreSQL 18.3` | Internet |
+| TLS | Validação do certificado contra o RDS real, em task avulsa dentro da VPC | **Com o bundle do RDS: conectou.** Com um bundle de CAs públicas: falhou com `SELF_SIGNED_CERT_IN_CHAIN`, como deveria | AWS |
+
+**Não foi testado:** `docker run` e `docker compose up` (sem WSL), o autoscaling sob carga, uma restauração real do RDS, o failover e a recriação em outra região. Os RTOs do plano de DR continuam sendo estimativas.
