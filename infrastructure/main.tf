@@ -429,7 +429,7 @@ module "ecs" {
   log_retention_in_days = 7
   tags                  = merge(local.tags, { Name = "${local.name}-ecs" })
 
-  depends_on = [module.alb_listener]
+  depends_on = [module.service_discovery]
 }
 
 # =============================================================================
