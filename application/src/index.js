@@ -29,6 +29,10 @@ const pool = new Pool({
   database: process.env.DB_DATABASE,
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
+  // SSL é obrigatório no RDS por padrão
+  ssl: {
+    rejectUnauthorized: false
+  },
   // Limites conservadores adequados para uma task Fargate com 256 CPU / 512 MB.
   max: 5,
   idleTimeoutMillis: 30_000,
