@@ -112,16 +112,16 @@ module "private_route_table_association" {
 module "sg_alb" {
   source      = "./modules/security/security-group"
   name        = "${local.name}-sg-alb"
-  description = "ALB aceita HTTP:80 da internet"
+  description = "ALB interno — aceita HTTP:80 da VPC"
   vpc_id      = module.vpc.vpc_id
   tags        = merge(local.tags, { Name = "${local.name}-sg-alb" })
 
   ingress_rules = [{
-    description = "HTTP da internet"
+    description = "HTTP da VPC (VPC Link)"
     from_port   = 80
     to_port     = 80
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [var.vpc_cidr_block]
   }]
 
   egress_rules = [{
@@ -130,6 +130,24 @@ module "sg_alb" {
     to_port     = 3000
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
+  }]
+}
+
+module "sg_vpc_link" {
+  source      = "./modules/security/security-group"
+  name        = "${local.name}-sg-vpc-link"
+  description = "VPC Link permite comunicar com ALB interno"
+  vpc_id      = module.vpc.vpc_id
+  tags        = merge(local.tags, { Name = "${local.name}-sg-vpc-link" })
+
+  ingress_rules = []
+
+  egress_rules = [{
+    description = "Acesso ao ALB"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = [var.vpc_cidr_block]
   }]
 }
 
@@ -306,14 +324,15 @@ module "rds" {
 }
 
 # =============================================================================
-# ALB — Application Load Balancer público
+# ALB — Application Load Balancer INTERNO (acessado via API Gateway)
+# Mudado de internet-facing para internal para reduzir custos e melhorar segurança
 # =============================================================================
 module "alb" {
   source             = "./modules/network/alb"
   name               = "${local.name}-alb"
-  internal           = false
+  internal           = true
   security_group_ids = [module.sg_alb.security_group_id]
-  subnet_ids         = values(module.public_subnets.subnet_id)
+  subnet_ids         = values(module.private_subnets.subnet_id)
   tags               = merge(local.tags, { Name = "${local.name}-alb" })
 }
 
@@ -434,9 +453,9 @@ module "api_gateway" {
   description   = "API Gateway HTTP para ${local.name} — substitui ALB para otimização de custos"
   vpc_link_name = "${local.name}-vpc-link"
 
-  security_group_ids = [module.sg_ecs.security_group_id]
+  security_group_ids = [module.sg_vpc_link.security_group_id]
   subnet_ids         = values(module.private_subnets.subnet_id)
-  alb_dns_name       = module.alb.alb_dns_name
+  alb_listener_arn   = module.alb_listener.listener_arn
   log_group_arn      = aws_cloudwatch_log_group.api_gateway.arn
 
   cors_allow_origins = ["*"]
