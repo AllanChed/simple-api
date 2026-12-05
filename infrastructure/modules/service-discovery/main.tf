@@ -19,9 +19,10 @@ resource "aws_service_discovery_service" "main" {
   dns_config {
     namespace_id = aws_service_discovery_private_dns_namespace.main.id
 
+    # SRV (e não A): o API Gateway exige IP e porta, e só o SRV publica a porta.
     dns_records {
       ttl  = var.dns_ttl
-      type = "A"
+      type = "SRV"
     }
 
     routing_policy = "MULTIVALUE"

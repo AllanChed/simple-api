@@ -105,6 +105,10 @@ resource "aws_ecs_service" "this" {
     for_each = var.service_registry_arn != null ? [1] : []
     content {
       registry_arn = var.service_registry_arn
+      # Obrigatórios para registros SRV em tasks awsvpc: informam ao Cloud Map
+      # qual container e porta publicar.
+      container_name = var.container_name
+      container_port = var.container_port
     }
   }
 
@@ -121,10 +125,12 @@ resource "aws_ecs_service" "this" {
 
   tags = var.tags
 
-  # O desired_count é gerenciado pelo autoscaling após o apply inicial.
-  # Ignorar mudanças evita que o Terraform reverta o scaling manual/automático.
+  # desired_count é gerenciado pelo autoscaling após o apply inicial.
+  # task_definition é gerenciada pela pipeline (cada deploy registra uma nova
+  # revisão com a imagem do commit). Sem ignorar, o Terraform reverteria o
+  # serviço para a revisão do state, que usa a imagem placeholder.
   lifecycle {
-    ignore_changes = [desired_count]
+    ignore_changes = [desired_count, task_definition]
   }
 
   depends_on = [aws_cloudwatch_log_group.this]

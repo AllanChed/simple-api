@@ -136,7 +136,7 @@ module "sg_alb" {
 module "sg_vpc_link" {
   source      = "./modules/security/security-group"
   name        = "${local.name}-sg-vpc-link"
-  description = "VPC Link — acessa diretamente as tasks ECS na porta 3000"
+  description = "VPC Link permite comunicar com ALB interno"
   vpc_id      = module.vpc.vpc_id
   tags        = merge(local.tags, { Name = "${local.name}-sg-vpc-link" })
 
@@ -154,12 +154,12 @@ module "sg_vpc_link" {
 module "sg_ecs" {
   source      = "./modules/security/security-group"
   name        = "${local.name}-sg-ecs"
-  description = "ECS Fargate — aceita tráfego do VPC Link na porta 3000"
+  description = "ECS Fargate aceita apenas trafego do ALB na porta 3000"
   vpc_id      = module.vpc.vpc_id
   tags        = merge(local.tags, { Name = "${local.name}-sg-ecs" })
 
   ingress_rules = [{
-    description     = "Tráfego do VPC Link (API Gateway)"
+    description     = "Trafego do VPC Link (API Gateway)"
     from_port       = 3000
     to_port         = 3000
     protocol        = "tcp"
