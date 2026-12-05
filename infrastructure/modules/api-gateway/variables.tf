@@ -24,8 +24,8 @@ variable "subnet_ids" {
   type        = list(string)
 }
 
-variable "alb_listener_arn" {
-  description = "ARN do listener do ALB (usado como target do VPC Link)"
+variable "alb_dns_name" {
+  description = "DNS name do ALB (usado como target do VPC Link)"
   type        = string
 }
 

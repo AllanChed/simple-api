@@ -436,7 +436,7 @@ module "api_gateway" {
 
   security_group_ids = [module.sg_ecs.security_group_id]
   subnet_ids         = values(module.private_subnets.subnet_id)
-  alb_listener_arn   = module.alb_listener.listener_arn
+  alb_dns_name       = module.alb.alb_dns_name
   log_group_arn      = aws_cloudwatch_log_group.api_gateway.arn
 
   cors_allow_origins = ["*"]
