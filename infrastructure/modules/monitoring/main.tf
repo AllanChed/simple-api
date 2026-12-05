@@ -100,6 +100,8 @@ resource "aws_cloudwatch_metric_alarm" "ecs_running_tasks_low" {
 # Um spike de 5xx indica falha na aplicação ou no banco.
 # -----------------------------------------------------------------------------
 resource "aws_cloudwatch_metric_alarm" "alb_5xx_high" {
+  count = var.alb_arn_suffix != null ? 1 : 0
+
   alarm_name          = "${var.prefix}-alb-5xx-high"
   alarm_description   = "Taxa de erros 5xx do ALB acima de ${var.alb_5xx_threshold} em ${var.alarm_period_seconds}s"
   comparison_operator = "GreaterThanThreshold"
@@ -122,6 +124,8 @@ resource "aws_cloudwatch_metric_alarm" "alb_5xx_high" {
 
 # ALB — targets não saudáveis
 resource "aws_cloudwatch_metric_alarm" "alb_unhealthy_hosts" {
+  count = var.alb_arn_suffix != null && var.target_group_arn_suffix != null ? 1 : 0
+
   alarm_name          = "${var.prefix}-alb-unhealthy-hosts"
   alarm_description   = "Targets não saudáveis no ALB acima de 0"
   comparison_operator = "GreaterThanThreshold"
@@ -145,6 +149,8 @@ resource "aws_cloudwatch_metric_alarm" "alb_unhealthy_hosts" {
 
 # ALB — latência alta (P95)
 resource "aws_cloudwatch_metric_alarm" "alb_latency_high" {
+  count = var.alb_arn_suffix != null ? 1 : 0
+
   alarm_name          = "${var.prefix}-alb-latency-high"
   alarm_description   = "Latência do ALB acima de ${var.alb_latency_threshold_seconds}s"
   comparison_operator = "GreaterThanThreshold"

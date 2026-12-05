@@ -101,6 +101,13 @@ resource "aws_ecs_service" "this" {
     }
   }
 
+  dynamic "service_registries" {
+    for_each = var.service_registry_arn != null ? [1] : []
+    content {
+      registry_arn = var.service_registry_arn
+    }
+  }
+
   # Deployment circuit breaker: reverte automaticamente se o deploy falhar,
   # evitando que uma versão quebrada substitua a versão estável.
   deployment_circuit_breaker {

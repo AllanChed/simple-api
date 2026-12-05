@@ -25,8 +25,25 @@ variable "subnet_ids" {
 }
 
 variable "alb_listener_arn" {
-  description = "ARN do listener do ALB (usado como target do VPC Link)"
+  description = "ARN do listener do ALB (usado quando integration_type = alb)"
   type        = string
+  default     = null
+}
+
+variable "cloud_map_service_arn" {
+  description = "ARN do serviço Cloud Map (usado quando integration_type = cloud_map)"
+  type        = string
+  default     = null
+}
+
+variable "integration_type" {
+  description = "Tipo de integração: alb (via listener ARN) ou cloud_map (via service discovery)"
+  type        = string
+  default     = "alb"
+  validation {
+    condition     = contains(["alb", "cloud_map"], var.integration_type)
+    error_message = "integration_type deve ser 'alb' ou 'cloud_map'"
+  }
 }
 
 variable "log_group_arn" {

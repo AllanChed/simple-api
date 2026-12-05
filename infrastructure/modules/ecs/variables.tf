@@ -86,6 +86,12 @@ variable "target_group_arn" {
   default     = null
 }
 
+variable "service_registry_arn" {
+  description = "ARN do Cloud Map service para service discovery (null = sem service discovery)"
+  type        = string
+  default     = null
+}
+
 variable "environment_variables" {
   description = "Variáveis de ambiente injetadas no container (valores não-sensíveis)"
   type = list(object({

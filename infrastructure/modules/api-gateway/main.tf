@@ -32,7 +32,7 @@ resource "aws_apigatewayv2_integration" "ecs" {
   api_id             = aws_apigatewayv2_api.main.id
   integration_type   = "HTTP_PROXY"
   integration_method = "ANY"
-  integration_uri    = var.alb_listener_arn
+  integration_uri    = var.integration_type == "alb" ? var.alb_listener_arn : var.cloud_map_service_arn
   connection_type    = "VPC_LINK"
   connection_id      = aws_apigatewayv2_vpc_link.main.id
 

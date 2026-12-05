@@ -38,15 +38,17 @@ variable "ecs_memory_alarm_threshold" {
   default     = 85
 }
 
-# ALB
+# ALB (opcional - se não houver ALB, passe null)
 variable "alb_arn_suffix" {
   description = "Sufixo do ARN do ALB (formato: app/<nome>/<id>) — obtido via output do módulo alb"
   type        = string
+  default     = null
 }
 
 variable "target_group_arn_suffix" {
   description = "Sufixo do ARN do Target Group — obtido via output do módulo target-group"
   type        = string
+  default     = null
 }
 
 variable "alb_5xx_threshold" {
