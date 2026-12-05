@@ -1,4 +1,7 @@
-﻿*.tfstate
+*.tfstate
 *.tfstate.*
 .terraform/
 .terraform.lock.hcl
+
+# Documento do desafio tecnico (nao versionar)
+/Desafio*.pdf
