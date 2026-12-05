@@ -1,6 +1,11 @@
 terraform {
   required_version = ">= 1.5"
 
+  # Backend parcial: bucket, key, regiao e tabela de lock ficam em backend.hcl,
+  # um arquivo por conta ou regiao. Uso:
+  #   terraform init -backend-config=backend.hcl
+  backend "s3" {}
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"

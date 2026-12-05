@@ -106,33 +106,8 @@ module "private_route_table_association" {
 
 # =============================================================================
 # Security Groups
-# Correção T1: SG-ALB usava porta 8080 — corrigido para 80.
-# Correção T2: SG-ECS usava porta 8084 — corrigido para 3000 (porta real da app).
+# VPC Link -> ECS (3000) -> RDS (5432). Cada SG só aceita o SG da camada anterior.
 # =============================================================================
-module "sg_alb" {
-  source      = "./modules/security/security-group"
-  name        = "${local.name}-sg-alb"
-  description = "ALB interno aceita HTTP:80 da VPC"
-  vpc_id      = module.vpc.vpc_id
-  tags        = merge(local.tags, { Name = "${local.name}-sg-alb" })
-
-  ingress_rules = [{
-    description = "HTTP da VPC (VPC Link)"
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = [var.vpc_cidr_block]
-  }]
-
-  egress_rules = [{
-    description = "Para tasks ECS"
-    from_port   = 3000
-    to_port     = 3000
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }]
-}
-
 module "sg_vpc_link" {
   source      = "./modules/security/security-group"
   name        = "${local.name}-sg-vpc-link"
@@ -324,46 +299,6 @@ module "rds" {
 }
 
 # =============================================================================
-# ALB, Target Group e Listener — REMOVIDOS (substituídos por Cloud Map)
-# Mantidos comentados por questões de auditoria/rollback
-# =============================================================================
-# module "alb" {
-#   source             = "./modules/network/alb"
-#   name               = "${local.name}-alb"
-#   internal           = true
-#   security_group_ids = [module.sg_alb.security_group_id]
-#   subnet_ids         = values(module.private_subnets.subnet_id)
-#   tags               = merge(local.tags, { Name = "${local.name}-alb" })
-# }
-
-# module "target_group" {
-#   source      = "./modules/network/target-group"
-#   name        = "${local.name}-tg"
-#   port        = 3000
-#   protocol    = "HTTP"
-#   vpc_id      = module.vpc.vpc_id
-#   target_type = "ip"
-
-#   health_check_path                = "/health"
-#   health_check_matcher             = "200"
-#   health_check_interval            = 30
-#   health_check_timeout             = 5
-#   health_check_healthy_threshold   = 2
-#   health_check_unhealthy_threshold = 3
-
-#   tags = merge(local.tags, { Name = "${local.name}-tg" })
-# }
-
-# module "alb_listener" {
-#   source            = "./modules/network/listener"
-#   load_balancer_arn = module.alb.alb_arn
-#   target_group_arn  = module.target_group.target_group_arn
-#   port              = 80
-#   protocol          = "HTTP"
-#   tags              = merge(local.tags, { Name = "${local.name}-listener" })
-# }
-
-# =============================================================================
 # Cloud Map (Service Discovery) — substitui o ALB para reduzir custos
 # API Gateway descobre automaticamente os IPs das tasks ECS via DNS privado
 # =============================================================================
@@ -502,9 +437,8 @@ module "monitoring" {
   ecs_cluster_name        = module.ecs.cluster_name
   ecs_service_name        = module.ecs.service_name
   ecs_min_tasks           = var.autoscaling_min_capacity
-  alb_arn_suffix          = null
-  target_group_arn_suffix = null
-  rds_instance_id         = module.rds.db_instance_id
+  api_gateway_id          = module.api_gateway.api_id
+  rds_instance_identifier = module.rds.db_instance_identifier
 
   tags = local.tags
 }

@@ -14,8 +14,13 @@ output "db_instance_port" {
 }
 
 output "db_instance_id" {
-  description = "ID da instância RDS"
+  description = "ID de recurso da instância RDS (db-XXXX). NÃO use em dimensões do CloudWatch; para isso use db_instance_identifier."
   value       = aws_db_instance.this.id
+}
+
+output "db_instance_identifier" {
+  description = "Identificador da instância RDS (ex: simple-api-postgres). É o valor da dimensão DBInstanceIdentifier no CloudWatch."
+  value       = aws_db_instance.this.identifier
 }
 
 output "db_instance_arn" {

@@ -1,10 +1,5 @@
-# output "api_url" {
-#   description = "URL pública da API via ALB interno (apenas acessível via VPC)"
-#   value       = "http://${module.alb.alb_dns_name}"
-# }
-
 output "api_gateway_url" {
-  description = "URL pública da API via API Gateway (recomendado — otimização de custos)"
+  description = "URL pública da API (API Gateway HTTP API)"
   value       = module.api_gateway.api_endpoint
 }
 

@@ -1,5 +1,5 @@
 variable "prefix" {
-  description = "Prefixo usado nos nomes dos recursos (ex: simple-api-dev)"
+  description = "Prefixo usado nos nomes dos recursos (ex: simple-api)"
   type        = string
 }
 
@@ -38,34 +38,34 @@ variable "ecs_memory_alarm_threshold" {
   default     = 85
 }
 
-# ALB (opcional - se não houver ALB, passe null)
-variable "alb_arn_suffix" {
-  description = "Sufixo do ARN do ALB (formato: app/<nome>/<id>) — obtido via output do módulo alb"
+variable "container_insights_enabled" {
+  description = "Informe true somente se o Container Insights estiver ligado no cluster. Habilita o alarme de RunningTaskCount, que depende dessa métrica."
+  type        = bool
+  default     = false
+}
+
+# API Gateway
+variable "api_gateway_id" {
+  description = "ID do HTTP API monitorado (null = sem alarme de 5xx do API Gateway)"
   type        = string
   default     = null
 }
 
-variable "target_group_arn_suffix" {
-  description = "Sufixo do ARN do Target Group — obtido via output do módulo target-group"
-  type        = string
-  default     = null
-}
-
-variable "alb_5xx_threshold" {
-  description = "Número de erros 5xx por período que dispara o alarme"
+variable "apigw_5xx_threshold" {
+  description = "Número de respostas 5xx por minuto acima do qual o alarme dispara"
   type        = number
-  default     = 10
+  default     = 5
 }
 
-variable "alb_latency_threshold_seconds" {
-  description = "Latência P95 em segundos que dispara o alarme"
+variable "apigw_5xx_evaluation_periods" {
+  description = "Número de minutos consecutivos acima do limite para disparar o alarme de 5xx"
   type        = number
   default     = 2
 }
 
 # RDS
-variable "rds_instance_id" {
-  description = "Identificador da instância RDS monitorada"
+variable "rds_instance_identifier" {
+  description = "IDENTIFICADOR da instância RDS (ex: simple-api-postgres), usado na dimensão DBInstanceIdentifier. Não use o ID de recurso (db-XXXX)."
   type        = string
 }
 

@@ -1,5 +1,5 @@
 # =============================================================================
-# CloudWatch Alarms — ECS, ALB e RDS
+# CloudWatch Alarms — ECS, API Gateway e RDS
 #
 # Os alarmes abaixo cobrem as métricas mais relevantes para detectar
 # degradação antes que o usuário perceba. Nenhum alarme cria recursos
@@ -72,9 +72,14 @@ resource "aws_cloudwatch_metric_alarm" "ecs_memory_high" {
   tags          = var.tags
 }
 
-# ECS — tasks em execução abaixo do mínimo esperado
-# Detecta falhas de saúde que levaram o serviço a ficar abaixo da capacidade.
+# ECS — tasks em execução abaixo do mínimo esperado.
+# A métrica RunningTaskCount só existe com o Container Insights ligado (cobrado
+# por métrica). Por isso o alarme é opcional: sem Container Insights ele ficaria
+# eternamente em ALARM por ausência de dados. A detecção de "nenhuma task
+# saudável" no dia a dia é feita pelo alarme de 5xx do API Gateway (abaixo).
 resource "aws_cloudwatch_metric_alarm" "ecs_running_tasks_low" {
+  count = var.container_insights_enabled ? 1 : 0
+
   alarm_name          = "${var.prefix}-ecs-running-tasks-low"
   alarm_description   = "Número de tasks ECS em execução abaixo de ${var.ecs_min_tasks}"
   comparison_operator = "LessThanThreshold"
@@ -96,74 +101,27 @@ resource "aws_cloudwatch_metric_alarm" "ecs_running_tasks_low" {
 }
 
 # -----------------------------------------------------------------------------
-# ALB — taxa de erros 5xx
-# Um spike de 5xx indica falha na aplicação ou no banco.
+# API Gateway — erros 5xx
+# Sem task saudável registrada no Cloud Map, o API Gateway responde 503: este
+# alarme é o sinal de "a API caiu" (task, banco ou rede). As métricas padrão do
+# HTTP API não têm custo. Sem tráfego não há dado, e isso não é falha.
 # -----------------------------------------------------------------------------
-resource "aws_cloudwatch_metric_alarm" "alb_5xx_high" {
-  count = var.alb_arn_suffix != null ? 1 : 0
+resource "aws_cloudwatch_metric_alarm" "apigw_5xx_high" {
+  count = var.api_gateway_id != null ? 1 : 0
 
-  alarm_name          = "${var.prefix}-alb-5xx-high"
-  alarm_description   = "Taxa de erros 5xx do ALB acima de ${var.alb_5xx_threshold} em ${var.alarm_period_seconds}s"
+  alarm_name          = "${var.prefix}-apigw-5xx-high"
+  alarm_description   = "Mais de ${var.apigw_5xx_threshold} respostas 5xx por minuto no API Gateway, por ${var.apigw_5xx_evaluation_periods} minutos seguidos"
   comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = var.alarm_evaluation_periods
-  metric_name         = "HTTPCode_Target_5XX_Count"
-  namespace           = "AWS/ApplicationELB"
-  period              = var.alarm_period_seconds
-  statistic           = "Sum"
-  threshold           = var.alb_5xx_threshold
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    LoadBalancer = var.alb_arn_suffix
-  }
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-  ok_actions    = [aws_sns_topic.alerts.arn]
-  tags          = var.tags
-}
-
-# ALB — targets não saudáveis
-resource "aws_cloudwatch_metric_alarm" "alb_unhealthy_hosts" {
-  count = var.alb_arn_suffix != null && var.target_group_arn_suffix != null ? 1 : 0
-
-  alarm_name          = "${var.prefix}-alb-unhealthy-hosts"
-  alarm_description   = "Targets não saudáveis no ALB acima de 0"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "UnHealthyHostCount"
-  namespace           = "AWS/ApplicationELB"
+  evaluation_periods  = var.apigw_5xx_evaluation_periods
+  metric_name         = "5xx"
+  namespace           = "AWS/ApiGateway"
   period              = 60
-  statistic           = "Average"
-  threshold           = 0
+  statistic           = "Sum"
+  threshold           = var.apigw_5xx_threshold
   treat_missing_data  = "notBreaching"
 
   dimensions = {
-    LoadBalancer = var.alb_arn_suffix
-    TargetGroup  = var.target_group_arn_suffix
-  }
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-  ok_actions    = [aws_sns_topic.alerts.arn]
-  tags          = var.tags
-}
-
-# ALB — latência alta (P95)
-resource "aws_cloudwatch_metric_alarm" "alb_latency_high" {
-  count = var.alb_arn_suffix != null ? 1 : 0
-
-  alarm_name          = "${var.prefix}-alb-latency-high"
-  alarm_description   = "Latência do ALB acima de ${var.alb_latency_threshold_seconds}s"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = var.alarm_evaluation_periods
-  metric_name         = "TargetResponseTime"
-  namespace           = "AWS/ApplicationELB"
-  period              = var.alarm_period_seconds
-  extended_statistic  = "p95"
-  threshold           = var.alb_latency_threshold_seconds
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    LoadBalancer = var.alb_arn_suffix
+    ApiId = var.api_gateway_id
   }
 
   alarm_actions = [aws_sns_topic.alerts.arn]
@@ -173,6 +131,10 @@ resource "aws_cloudwatch_metric_alarm" "alb_latency_high" {
 
 # -----------------------------------------------------------------------------
 # RDS — CPU alta
+# A dimensão DBInstanceIdentifier é o IDENTIFICADOR da instância (por exemplo
+# "simple-api-postgres"), e não o ID de recurso ("db-XXXX") que o atributo
+# `id` devolve em alguns providers. Com o valor errado a métrica não recebe
+# nenhum ponto de dado e o alarme nunca dispara.
 # -----------------------------------------------------------------------------
 resource "aws_cloudwatch_metric_alarm" "rds_cpu_high" {
   alarm_name          = "${var.prefix}-rds-cpu-high"
@@ -187,7 +149,7 @@ resource "aws_cloudwatch_metric_alarm" "rds_cpu_high" {
   treat_missing_data  = "notBreaching"
 
   dimensions = {
-    DBInstanceIdentifier = var.rds_instance_id
+    DBInstanceIdentifier = var.rds_instance_identifier
   }
 
   alarm_actions = [aws_sns_topic.alerts.arn]
@@ -210,7 +172,7 @@ resource "aws_cloudwatch_metric_alarm" "rds_connections_high" {
   treat_missing_data  = "notBreaching"
 
   dimensions = {
-    DBInstanceIdentifier = var.rds_instance_id
+    DBInstanceIdentifier = var.rds_instance_identifier
   }
 
   alarm_actions = [aws_sns_topic.alerts.arn]
@@ -218,7 +180,9 @@ resource "aws_cloudwatch_metric_alarm" "rds_connections_high" {
   tags          = var.tags
 }
 
-# RDS — espaço em disco baixo (menos de 2 GB livres)
+# RDS — espaço em disco baixo (menos de 2 GB livres).
+# Ausência de dados é tratada como violação de propósito: se a instância
+# parar de publicar métricas, ela provavelmente está fora do ar.
 resource "aws_cloudwatch_metric_alarm" "rds_storage_low" {
   alarm_name          = "${var.prefix}-rds-storage-low"
   alarm_description   = "Espaço livre no RDS abaixo de ${var.rds_free_storage_threshold_bytes} bytes"
@@ -232,7 +196,7 @@ resource "aws_cloudwatch_metric_alarm" "rds_storage_low" {
   treat_missing_data  = "breaching"
 
   dimensions = {
-    DBInstanceIdentifier = var.rds_instance_id
+    DBInstanceIdentifier = var.rds_instance_identifier
   }
 
   alarm_actions = [aws_sns_topic.alerts.arn]
