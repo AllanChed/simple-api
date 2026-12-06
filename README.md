@@ -38,7 +38,7 @@ API Node.js + Express conectada a PostgreSQL, em container, provisionada na AWS 
 | **Diferencial:** ECS gerenciado | Atendido | ECS Fargate |
 | **Diferencial:** PostgreSQL no RDS | Atendido | RDS PostgreSQL 18, `db.t4g.micro`, criptografado |
 | **Diferencial:** módulos Terraform | Atendido | `infrastructure/modules/*` |
-| **Diferencial:** Least Privilege | Parcial | Roles separadas e com escopo. Há exceções listadas em [9.2](#92-segurança) |
+| **Diferencial:** Least Privilege | Atendido, com uma exceção | Três roles separadas. As permissões da pipeline vêm do que ela de fato chamou (CloudTrail). A exceção é a policy gerenciada da execution role, listada em [9.2](#92-segurança) |
 | 5.1 Diagrama e decisões | Atendido | [Seção 2](#2-arquitetura-item-51) e [3](#3-decisões-e-trade-offs) |
 | 5.2 Autoscaling | Atendido e implementado | [Seção 7](#7-autoscaling-item-52). Não houve teste de carga |
 | 5.3 Disaster Recovery | Atendido como plano | [Seção 8](#8-disaster-recovery-item-53) e [`docs/disaster-recovery.md`](docs/disaster-recovery.md). A parte entre regiões é proposta, não implementada |
@@ -345,9 +345,11 @@ O ALB custaria mais US$ 16 a US$ 22 por mês. O que resta de custo fixo é o **N
 | RDS criptografado, TLS obrigatório, `publicly_accessible = false` | Sim |
 | Senha só no Secrets Manager e em `TF_VAR_db_password`, nunca no Git | Sim. A varredura do histórico (36 commits, todas as branches) não achou credenciais |
 | Role da pipeline por OIDC, restrita ao repositório **e à branch `main`** | Sim |
-| Task role sem permissões, execution role limitada a **um** segredo | Sim |
+| Role da pipeline: 11 ações, `UpdateService` e `DescribeServices` **só no serviço `simple-api-service`**, `PassRole` só para `ecs-tasks`, **sem acesso ao state** (S3 e DynamoDB) | Sim. Permissões derivadas de 728 eventos do CloudTrail e testadas com o simulador do IAM (25 de 25 casos) |
+| Roles do ECS: trust policy com `aws:SourceAccount` e `aws:SourceArn` (confused deputy) | Sim |
+| Task role sem permissões, execution role com `GetSecretValue` em **um** segredo | Sim |
 | Imagem sem root, scan de vulnerabilidade no push ao ECR | Sim |
-| **Exceções ao Least Privilege** | A role da pipeline ainda tem permissões do state no S3 e DynamoDB que ela não usa. `ecs:UpdateService` e `ecs:Describe*` estão com `Resource: *` (poderiam ser restritas ao serviço). `iam:PassRole` não tem a condição `iam:PassedToService` |
+| **Exceções ao Least Privilege** | (1) A execution role usa a policy gerenciada AmazonECSTaskExecutionRolePolicy, que libera ações de ECR e de logs em Resource: * (a pendência P12 troca por uma policy própria). (2) ecr:GetAuthorizationToken, ecs:RegisterTaskDefinition e ecs:DescribeTaskDefinition estão em * porque a AWS não permite restringi-las por recurso. (3) Quem consegue fazer push na main consegue publicar e implantar qualquer imagem: é inerente a um CD, e a branch deveria ter proteção |
 | API Gateway sem autenticação | A API é pública por definição do desafio. Sem WAF (HTTP API não suporta). CORS `*` |
 | TLS do banco | Ligado e exigido pelo RDS. **A validação do certificado existe e foi testada contra o RDS real**, mas está desligada por padrão (`DB_SSL_CA_FILE`). Ligá-la em produção é a pendência P3 |
 
@@ -370,7 +372,7 @@ Ordenadas por impacto. O que já foi corrigido (state remoto, alarmes, TLS confi
 | P9 | **Domínio e autenticação:** sem domínio próprio, certificado ACM nem autorizador na API | URL padrão do API Gateway, sem controle de acesso | Domínio customizado com ACM e Route 53. JWT ou IAM authorizer se a API deixar de ser pública |
 | P10 | **Rotação da senha do banco** não está configurada | Senha estática | `aws_secretsmanager_secret_rotation` com a Lambda gerenciada para PostgreSQL |
 | P11 | **`infrastructure/README.md` está desatualizado.** É o texto do desafio original: fala de ALB, `main.tf` vazio e `environments/` | Contradiz o código | Substituir por uma página curta que aponte para este README |
-| P12 | **Exceções ao Least Privilege** (seção 9.2): a role da pipeline mantém permissões de state em S3 e DynamoDB que não usa, `ecs:*` com `Resource: *` e `iam:PassRole` sem `PassedToService` | Permissões maiores que o necessário | Remover as permissões de state, restringir ao ARN do serviço e adicionar a condição |
+| P12 | **A execution role usa a policy gerenciada da AWS**, com ECR e logs em Resource: *. Não há como editá-la, só substituí-la | A role consegue ler imagens de qualquer repositório ECR da conta e escrever em qualquer log group | Trocar por uma policy própria: ecr:BatchGetImage, GetDownloadUrlForLayer e BatchCheckLayerAvailability no repositório simple-api, GetAuthorizationToken em * e logs:CreateLogStream e PutLogEvents no log group /ecs/simple-api-service. Validar com uma task avulsa |
 | P13 | **Backend com parâmetro obsoleto:** `dynamodb_table` gera aviso no Terraform atual, que recomenda `use_lockfile`. E `docker compose up` não foi executado (falta o WSL no Docker Desktop da máquina de teste) | O aviso não quebra nada hoje. O compose foi validado só por `docker compose config` | Migrar para `use_lockfile` ao exigir Terraform 1.10 ou mais novo. Habilitar o WSL e executar o compose |
 | P14 | **Secrets antigos no GitHub** (`DB_PASSWORD`, `TF_STATE_BUCKET`, `TF_LOCK_TABLE`) não são mais usados pela pipeline | Segredo guardado sem necessidade | Apagar em Settings, Secrets and variables, Actions |
 
@@ -394,5 +396,8 @@ Evidências desta revisão (05/12/2026). A coluna "Onde" diz de onde veio cada r
 | Produção | Revisão `:12`, imagem `sha-2984f0a6`, 1 task `HEALTHY`, 1 instância `HEALTHY` no Cloud Map | OK | AWS |
 | Produção | `GET /`, `/health` e `/connect` pelo API Gateway | 200 nos três. `/connect` devolve `PostgreSQL 18.3` | Internet |
 | TLS | Validação do certificado contra o RDS real, em task avulsa dentro da VPC | **Com o bundle do RDS: conectou.** Com um bundle de CAs públicas: falhou com `SELF_SIGNED_CERT_IN_CHAIN`, como deveria | AWS |
+| IAM | Policy da pipeline contra o simulador do IAM | 25 de 25: as 13 ações necessárias permitidas e 12 indevidas negadas (ler e apagar o state, outro serviço ECS, outro repositório ECR, `PassRole` para outro serviço) | AWS |
+| IAM | Execution role com a trust policy nova, em task avulsa | O ECS assumiu a role, puxou a imagem, injetou o segredo e a task conectou ao banco | AWS |
+| IAM | Run 21 da pipeline com a role enxuta | Verde. O CloudTrail registrou as mesmas 11 ações e **0 chamadas negadas**. Produção na revisão `:13` | GitHub Actions e AWS |
 
 **Não foi testado:** `docker run` e `docker compose up` (sem WSL), o autoscaling sob carga, uma restauração real do RDS, o failover e a recriação em outra região. Os RTOs do plano de DR continuam sendo estimativas.

@@ -180,7 +180,7 @@ Um lock preso (por exemplo, `apply` interrompido) se libera com o ID que o Terra
 terraform force-unlock <LOCK_ID>
 ```
 
-Para trabalhar em outra máquina: `terraform init "-backend-config=backend.hcl"`. O state contém a senha do banco em texto claro, então o bucket nunca pode ser aberto.
+Para trabalhar em outra máquina: `terraform init "-backend-config=backend.hcl"`. O state contém a senha do banco em texto claro, então o bucket nunca pode ser aberto. A role da pipeline **não tem acesso** ao bucket nem à tabela de lock: só quem aplica o Terraform lê o state.
 ## 6. Recriar a infraestrutura com o mesmo código Terraform
 
 Idempotência: `desired_count` e `task_definition` do serviço ECS estão em `ignore_changes`, então o Terraform não briga com o autoscaling nem com a pipeline. Todo o resto é declarativo.
