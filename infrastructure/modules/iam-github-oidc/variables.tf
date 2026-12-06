@@ -53,13 +53,13 @@ variable "ecs_task_role_name" {
   type        = string
 }
 
-variable "tf_state_bucket" {
-  description = "Nome do bucket S3 do state Terraform"
+variable "ecs_cluster_name" {
+  description = "Nome do cluster ECS. Define o ARN do serviço que a pipeline pode atualizar"
   type        = string
 }
 
-variable "tf_lock_table" {
-  description = "Nome da tabela DynamoDB de locking do Terraform"
+variable "ecs_service_name" {
+  description = "Nome do serviço ECS que a pipeline pode atualizar"
   type        = string
 }
 

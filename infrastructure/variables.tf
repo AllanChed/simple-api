@@ -186,16 +186,6 @@ variable "github_branch" {
   default     = "main"
 }
 
-variable "tf_state_bucket" {
-  description = "Nome do bucket S3 para o state Terraform"
-  type        = string
-}
-
-variable "tf_lock_table" {
-  description = "Nome da tabela DynamoDB para locking"
-  type        = string
-  default     = "simple-api-tfstate-lock"
-}
 
 # =============================================================================
 # MONITORAMENTO

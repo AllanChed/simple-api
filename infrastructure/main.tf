@@ -9,6 +9,23 @@ locals {
 
 data "aws_caller_identity" "current" {}
 
+# Trust policy das roles do ECS (execução e aplicação). As condições impedem o
+# "confused deputy": só tasks do ECS desta conta e região assumem as roles.
+locals {
+  ecs_tasks_assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        ArnLike      = { "aws:SourceArn" = "arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:*" }
+        StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+      }
+    }]
+  })
+}
+
 # =============================================================================
 # VPC
 # =============================================================================
@@ -227,14 +244,7 @@ module "ecs_execution_role" {
   role_name = "${local.name}-ecs-execution-role"
   tags      = merge(local.tags, { Name = "${local.name}-ecs-execution-role" })
 
-  assume_role_policy_json = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "ecs-tasks.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-    }]
-  })
+  assume_role_policy_json = local.ecs_tasks_assume_role_policy
 
   managed_policy_arns = [
     "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
@@ -246,7 +256,7 @@ module "ecs_execution_role" {
     Statement = [{
       Sid      = "ReadDBSecret"
       Effect   = "Allow"
-      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Action   = ["secretsmanager:GetSecretValue"]
       Resource = [module.db_secret.secret_arn]
     }]
   })
@@ -258,14 +268,7 @@ module "ecs_task_role" {
   role_name = "${local.name}-ecs-task-role"
   tags      = merge(local.tags, { Name = "${local.name}-ecs-task-role" })
 
-  assume_role_policy_json = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Principal = { Service = "ecs-tasks.amazonaws.com" }
-      Action    = "sts:AssumeRole"
-    }]
-  })
+  assume_role_policy_json = local.ecs_tasks_assume_role_policy
 
   policy_json         = null
   managed_policy_arns = []
@@ -384,8 +387,8 @@ module "github_oidc" {
   ecr_repository_name     = module.ecr.repository_name
   ecs_execution_role_name = module.ecs_execution_role.role_name
   ecs_task_role_name      = module.ecs_task_role.role_name
-  tf_state_bucket         = var.tf_state_bucket
-  tf_lock_table           = var.tf_lock_table
+  ecs_cluster_name        = module.ecs.cluster_name
+  ecs_service_name        = module.ecs.service_name
 
   tags = merge(local.tags, { Name = "${local.name}-github-actions" })
 }

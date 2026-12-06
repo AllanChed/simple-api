@@ -58,8 +58,15 @@ resource "aws_iam_role" "github_actions" {
   })
 }
 
-# Policy com permissões mínimas para build, push ECR e deploy ECS.
-# Principle of Least Privilege: apenas as ações necessárias, nos recursos corretos.
+# Policy da pipeline (build, push no ECR e deploy no ECS). Princípio do menor privilégio:
+# cada ação abaixo foi observada no CloudTrail (sessão "GitHubActions", 30 dias, 728 eventos) e
+# nada além disso é concedido. A pipeline NÃO roda Terraform, então não há acesso ao state
+# (bucket S3 e tabela DynamoDB): o state contém a senha do banco em texto claro.
+locals {
+  account_id  = data.aws_caller_identity.current.account_id
+  ecs_service = "arn:aws:ecs:${var.aws_region}:${local.account_id}:service/${var.ecs_cluster_name}/${var.ecs_service_name}"
+}
+
 resource "aws_iam_policy" "github_actions" {
   name        = "${var.role_name}-policy"
   description = "Permissões para a pipeline GitHub Actions — ${var.github_org}/${var.github_repo}"
@@ -68,90 +75,65 @@ resource "aws_iam_policy" "github_actions" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      # ECR — autenticação e push de imagens
+      # ECR — o token de login não aceita restrição por recurso.
       {
         Sid      = "ECRAuth"
         Effect   = "Allow"
         Action   = ["ecr:GetAuthorizationToken"]
         Resource = ["*"]
       },
+      # ECR — publicar a imagem, só no repositório da aplicação.
       {
         Sid    = "ECRPush"
         Effect = "Allow"
         Action = [
           "ecr:BatchCheckLayerAvailability",
-          "ecr:GetDownloadUrlForLayer",
           "ecr:BatchGetImage",
           "ecr:InitiateLayerUpload",
           "ecr:UploadLayerPart",
           "ecr:CompleteLayerUpload",
-          "ecr:PutImage",
-          "ecr:DescribeRepositories",
-          "ecr:ListImages"
+          "ecr:PutImage"
         ]
-        Resource = ["arn:aws:ecr:${var.aws_region}:${data.aws_caller_identity.current.account_id}:repository/${var.ecr_repository_name}"]
+        Resource = ["arn:aws:ecr:${var.aws_region}:${local.account_id}:repository/${var.ecr_repository_name}"]
       },
-      # ECS — deploy e monitoramento de estabilidade
+      # ECS — a AWS não permite restringir estas duas por recurso.
       {
-        Sid    = "ECSDeployRead"
+        Sid    = "ECSTaskDefinition"
         Effect = "Allow"
         Action = [
           "ecs:DescribeTaskDefinition",
-          "ecs:DescribeServices",
-          "ecs:DescribeTasks",
-          "ecs:ListTasks"
+          "ecs:RegisterTaskDefinition"
         ]
         Resource = ["*"]
       },
+      # ECS — atualizar e acompanhar SOMENTE o serviço desta aplicação.
       {
-        Sid    = "ECSDeployWrite"
+        Sid    = "ECSDeployService"
         Effect = "Allow"
         Action = [
-          "ecs:RegisterTaskDefinition",
+          "ecs:DescribeServices",
           "ecs:UpdateService"
         ]
-        Resource = ["*"]
+        Resource = [local.ecs_service]
       },
-      # IAM PassRole — necessário para registrar task definitions com execution role
+      # IAM PassRole — só as duas roles da aplicação, e só para o ECS.
       {
-        Sid    = "IAMPassRole"
+        Sid    = "IAMPassRoleToECS"
         Effect = "Allow"
         Action = ["iam:PassRole"]
         Resource = [
-          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.ecs_execution_role_name}",
-          "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.ecs_task_role_name}"
+          "arn:aws:iam::${local.account_id}:role/${var.ecs_execution_role_name}",
+          "arn:aws:iam::${local.account_id}:role/${var.ecs_task_role_name}"
         ]
-      },
-      # Terraform — permissões para gerenciar o state no S3 e locking no DynamoDB
-      {
-        Sid    = "TerraformStateS3"
-        Effect = "Allow"
-        Action = [
-          "s3:GetObject",
-          "s3:PutObject",
-          "s3:DeleteObject",
-          "s3:ListBucket"
-        ]
-        Resource = [
-          "arn:aws:s3:::${var.tf_state_bucket}",
-          "arn:aws:s3:::${var.tf_state_bucket}/*"
-        ]
-      },
-      {
-        Sid    = "TerraformStateDynamoDB"
-        Effect = "Allow"
-        Action = [
-          "dynamodb:GetItem",
-          "dynamodb:PutItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:DescribeTable"
-        ]
-        Resource = ["arn:aws:dynamodb:${var.aws_region}:${data.aws_caller_identity.current.account_id}:table/${var.tf_lock_table}"]
+        Condition = {
+          StringEquals = {
+            "iam:PassedToService" = "ecs-tasks.amazonaws.com"
+          }
+        }
       }
     ]
   })
 }
-
 resource "aws_iam_role_policy_attachment" "github_actions" {
   role       = aws_iam_role.github_actions.name
   policy_arn = aws_iam_policy.github_actions.arn
