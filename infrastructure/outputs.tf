@@ -1,31 +1,31 @@
 output "api_gateway_url" {
   description = "URL pública da API (API Gateway HTTP API)"
-  value       = module.api_gateway.api_endpoint
+  value       = module.edge.api_endpoint
 }
 
 output "ecr_repository_url" {
   description = "URL do repositório ECR — use nos comandos docker push e na pipeline"
-  value       = module.ecr.repository_url
+  value       = module.compute.ecr_repository_url
 }
 
 output "ecs_cluster_name" {
   description = "Nome do cluster ECS"
-  value       = module.ecs.cluster_name
+  value       = module.compute.ecs_cluster_name
 }
 
 output "ecs_service_name" {
   description = "Nome do serviço ECS"
-  value       = module.ecs.service_name
+  value       = module.compute.ecs_service_name
 }
 
 output "rds_address" {
   description = "Hostname do RDS (DB_HOST)"
-  value       = module.rds.db_instance_address
+  value       = module.data.db_instance_address
 }
 
 output "db_secret_arn" {
   description = "ARN do secret com as credenciais do banco"
-  value       = module.db_secret.secret_arn
+  value       = module.data.secret_arn
 }
 
 output "github_actions_role_arn" {
@@ -35,5 +35,5 @@ output "github_actions_role_arn" {
 
 output "log_group_name" {
   description = "CloudWatch Log Group da aplicação"
-  value       = module.ecs.log_group_name
+  value       = module.compute.log_group_name
 }

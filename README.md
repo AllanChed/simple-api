@@ -14,6 +14,7 @@ API Node.js + Express conectada a PostgreSQL, em container, provisionada na AWS 
 
 1. [Escopo e cobertura do desafio](#1-escopo-e-cobertura-do-desafio)
 2. [Arquitetura (item 5.1)](#2-arquitetura-item-51)
+   - [2.1 Estrutura do Terraform](#21-estrutura-do-terraform)
 3. [Decisões e trade-offs](#3-decisões-e-trade-offs)
 4. [Inconsistências do projeto legado](#4-inconsistências-do-projeto-legado)
 5. [Como executar](#5-como-executar)
@@ -31,13 +32,13 @@ API Node.js + Express conectada a PostgreSQL, em container, provisionada na AWS 
 | Requisito do PDF | Situação | Onde |
 |---|---|---|
 | Containerização com Dockerfile otimizado | Atendido | `application/Dockerfile`: multi-stage, `node:22-alpine`, `npm ci --omit=dev`, `USER node`, `HEALTHCHECK`, `ENTRYPOINT ["node"]` |
-| Infraestrutura 100% em Terraform | Atendido | `infrastructure/`: 22 chamadas de módulo em `main.tf` |
+| Infraestrutura 100% em Terraform | Atendido | `infrastructure/`: 5 stacks por domínio e 17 módulos reutilizáveis (ver [2.1](#21-estrutura-do-terraform)) |
 | Pipeline de build e deploy automáticos | Atendido | `.github/workflows/pipeline.yml` |
 | VPC nova e isolada | Atendido | VPC `10.100.0.0/16`, criada pelo Terraform |
 | **Diferencial:** API Gateway no lugar do ALB (FinOps) | Atendido | API Gateway HTTP API, VPC Link e Cloud Map. O ALB foi removido |
 | **Diferencial:** ECS gerenciado | Atendido | ECS Fargate |
 | **Diferencial:** PostgreSQL no RDS | Atendido | RDS PostgreSQL 18, `db.t4g.micro`, criptografado |
-| **Diferencial:** módulos Terraform | Atendido | `infrastructure/modules/*` |
+| **Diferencial:** módulos Terraform | Atendido | `infrastructure/modules/*` (blocos reutilizáveis) e `infrastructure/stacks/*` (composição por domínio). Nenhum recurso solto na raiz |
 | **Diferencial:** Least Privilege | Atendido, com uma exceção | Três roles separadas. As permissões da pipeline vêm do que ela de fato chamou (CloudTrail). A exceção é a policy gerenciada da execution role, listada em [9.2](#92-segurança) |
 | 5.1 Diagrama e decisões | Atendido | [Seção 2](#2-arquitetura-item-51) e [3](#3-decisões-e-trade-offs) |
 | 5.2 Autoscaling | Atendido e implementado | [Seção 7](#7-autoscaling-item-52). Não houve teste de carga |
@@ -94,6 +95,29 @@ flowchart LR
 > Abra em [app.diagrams.net](https://app.diagrams.net) (File → Open from → Device). O arquivo é XML do draw.io,
 > com os 19 ícones da biblioteca AWS4 conferidos neste repositório.
 
+### 2.1 Estrutura do Terraform
+
+O código está organizado em três níveis, cada um em seu diretório:
+
+```
+infrastructure/
+├── main.tf          # composição raiz: só liga os stacks e os módulos (159 linhas)
+├── variables.tf  outputs.tf  versions.tf  backend.hcl  terraform.tfvars
+├── stacks/          # composição por DOMÍNIO. Cada stack tem main.tf, variables.tf e outputs.tf
+│   ├── network/     # VPC, subnets, IGW, NAT, route tables, rotas e Security Groups
+│   ├── data/        # segredo do banco (Secrets Manager) e RDS
+│   ├── iam/         # roles do ECS (execução e aplicação)
+│   ├── compute/     # ECR, Cloud Map e ECS (com autoscaling)
+│   └── edge/        # API Gateway e o log group dos access logs
+└── modules/         # blocos REUTILIZÁVEIS, sem conhecimento do projeto
+    ├── network/     # vpc, subnet, internet-gateway, nat-gateway, route-table, route-table-association, route
+    ├── security/    # security-group, iam-role
+    ├── ecr  ecs  rds  secrets-manager  service-discovery  api-gateway  monitoring  iam-github-oidc
+```
+
+Ordem de dependência: `network` → `data` → `iam` → `compute` → `edge`. `iam-github-oidc` e `monitoring` são chamados direto da raiz, porque um stack só com um módulo não acrescentaria nada.
+
+**Regra de manutenção:** um `stack` decide *o que* existe e com quais valores (nomes, portas, regras de Security Group). Um `module` sabe *como* criar um tipo de recurso e não conhece o projeto. Para mudar uma regra de rede, abra `stacks/network/main.tf`; para mudar o ECS, `stacks/compute/main.tf`.
 ### Caminho da requisição, da internet ao banco
 
 1. O cliente chama `https://<api-id>.execute-api.us-east-1.amazonaws.com/...`. O API Gateway termina o TLS e aplica o throttling (50 req/s, burst 100).
@@ -139,7 +163,7 @@ Três eixos: **custo**, **resiliência** e **complexidade**.
 | **Um único NAT Gateway (na 1a)** | Cerca de US$ 33 por mês contra o dobro com um por AZ. VPC endpoints não compensam neste volume (4 endpoints de interface somam US$ 29 a US$ 58 por mês) | Ponto único de falha para a saída das tasks: se a 1a cair, tasks novas na 1b não puxam imagem nem leem o segredo |
 | **1 task como mínimo do autoscaling** | Custo mínimo | Uma task só: uma falha causa indisponibilidade de 1 a 2 minutos até a substituta se registrar. Com mínimo 2 em AZs distintas, não |
 | **Secrets Manager (US$ 0,40 por mês)** | Suporta rotação e auditoria | O Parameter Store SecureString seria gratuito. A rotação automática não está configurada |
-| **Módulos Terraform locais** | Reuso e legibilidade | 22 chamadas no `main.tf`: a composição fica longa |
+| **Módulos reutilizáveis e stacks por domínio** | Cada pasta tem um assunto só, e o `main.tf` da raiz (159 linhas) apenas liga os stacks. Mudar o ECS não exige abrir o arquivo da rede | Um nível a mais de aninhamento (`module.compute.module.ecs`). Os endereços no state mudaram na reorganização. Foram preservados com blocos `moved` (aplicados e depois removidos): a infraestrutura não foi recriada, e os IDs de VPC, NAT, RDS, Cloud Map e API Gateway continuam os mesmos |
 | **Terraform fora da pipeline** | Decisão do projeto: a pipeline cuida só do que muda a cada commit (imagem e deploy). Infra muda raramente e com revisão humana | Sem `plan` automático em PR: quem aplica precisa ter acesso à AWS e a senha do banco. O state fica no S3, versionado, criptografado e com lock no DynamoDB |
 | **OIDC em vez de chaves de acesso** | Sem credencial de longa duração no GitHub | Exige o OIDC Provider na conta e o `sub` correto na trust policy (ver [5](#5-como-executar)) |
 
@@ -153,7 +177,7 @@ O PDF pede para tratar o repositório como um sistema legado e identificar incon
 
 | # | Onde (upstream) | Problema | Tratamento |
 |---|---|---|---|
-| 1 | `config/security_rules/rules-sg-alb.json` | Entrada em **8080**, que não casa com o listener HTTP 80 usado na composição, regra extra de 443 e saída `-1` (tudo) | Regras refeitas no `main.tf`. O ALB depois saiu da arquitetura e o arquivo foi removido |
+| 1 | `config/security_rules/rules-sg-alb.json` | Entrada em **8080**, que não casa com o listener HTTP 80 usado na composição, regra extra de 443 e saída `-1` (tudo) | Regras refeitas em `stacks/network`. O ALB depois saiu da arquitetura e o arquivo foi removido |
 | 2 | `config/security_rules/rules-sg-ecs.json` | Porta **8084**, mas a aplicação escuta em **3000** (`API_PORT`). Placeholder `${ALB_SG_ID}` | SG do ECS com porta 3000, origem por referência de SG |
 | 3 | `config/routes/public.json` e `private.json` | Placeholders `${IGW_ID}` e `${NAT_GW_ID}` que nenhum código resolve | Rotas criadas por `aws_route` apontando para as saídas dos módulos de IGW e NAT. Nenhum `.tf` lia esses JSONs, e eles foram removidos |
 | 4 | `main.tf`, `variables.tf`, `outputs.tf` | Arquivos **vazios** (0 bytes) | Composição escrita do zero |
