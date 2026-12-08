@@ -197,15 +197,17 @@ Para **outra região ou conta**, o que precisa mudar e o que já é portável:
 | CIDRs | Independentes de região | Reutilizáveis |
 | **Imagem no ECR** | O ECR novo nasce **vazio** e o serviço sobe com `placeholder:latest` | Rodar a pipeline para publicar a imagem. Com replicação de ECR (seção 7) a imagem já estaria lá |
 | **Pipeline** | `AWS_REGION: us-east-1` e nomes de cluster e serviço fixos no arquivo | Editar o arquivo e atualizar o secret `AWS_ROLE_ARN` com o ARN da role nova (pendência P6) |
-| **Banco** | O Terraform cria um RDS **vazio**. O módulo não aceita `snapshot_identifier` e a versão do PostgreSQL não está fixada | Restaurar o banco à parte e importar (`terraform import`), ou resolver P4 |
+| **Banco** | O Terraform cria um RDS **vazio**. O módulo não aceita `snapshot_identifier` e a versão do PostgreSQL não está fixada | Restaurar o banco à parte e importá-lo com `terraform import module.data.module.rds.aws_db_instance.this <identificador>`, ou resolver P4 |
 | URL da API | O endereço `execute-api` muda a cada API Gateway | Sem domínio próprio, os clientes precisam ser avisados (pendência P9) |
 
 Sequência para uma região nova:
 
 ```bash
 cd infrastructure
-# ajustar region, AZs e project_name no tfvars; criar o bucket de state na região
-terraform init && terraform apply
+# ajustar region, AZs e project_name no tfvars; criar o bucket de state na região e o backend-dr.hcl
+export TF_VAR_db_password='<senha>'
+terraform init "-backend-config=backend-dr.hcl"
+terraform plan && terraform apply   # cria os 5 stacks: network, data, iam, compute, edge
 # ler o novo ARN da role, atualizar AWS_ROLE_ARN e a região na pipeline, e disparar um deploy
 # restaurar o banco (seção 5.2 ou seção 7) e conferir /connect
 ```
@@ -237,7 +239,7 @@ resource "aws_kms_key" "rds_dr" {
 
 resource "aws_db_instance_automated_backups_replication" "dr" {
   provider               = aws.dr
-  source_db_instance_arn = module.rds.db_instance_arn   # exige expor o ARN no módulo
+  source_db_instance_arn = module.data.db_instance_arn   # exige expor o ARN (já existe no módulo rds) em stacks/data/outputs.tf
   kms_key_id             = aws_kms_key.rds_dr.arn
   retention_period       = 7
 }
@@ -256,7 +258,7 @@ resource "aws_ecr_replication_configuration" "dr" {
 
 **Custo adicional estimado:** armazenamento dos backups replicados (dezenas de centavos para 20 GB) mais as imagens no ECR. **Meta:** RPO ≤ 15 min e RTO ≤ 4 h, a confirmar no exercício.
 
-**Multi-AZ no RDS** (proposta separada, para o cenário de perda de AZ): dobra o custo da instância (cerca de US$ 12 a mais por mês), derruba o RTO para 1 a 2 minutos e leva o RPO a ~0. Hoje o módulo não expõe `multi_az`; é preciso adicioná-lo (pendência P4).
+**Multi-AZ no RDS** (proposta separada, para o cenário de perda de AZ): dobra o custo da instância (cerca de US$ 12 a mais por mês), derruba o RTO para 1 a 2 minutos e leva o RPO a ~0. O módulo `rds` já aceita `multi_az`, mas o stack `data` não o repassa; é preciso expô-lo (pendência P4).
 
 ## 8. Riscos aceitos hoje
 
