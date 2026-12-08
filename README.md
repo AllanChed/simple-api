@@ -90,6 +90,10 @@ flowchart LR
     gha -->|"nova task definition"| ecs
 ```
 
+> **Diagrama editável (ícones oficiais da AWS):** [docs/arquitetura-aws.drawio](docs/arquitetura-aws.drawio).
+> Abra em [app.diagrams.net](https://app.diagrams.net) (File → Open from → Device). O arquivo é XML do draw.io,
+> com os 19 ícones da biblioteca AWS4 conferidos neste repositório.
+
 ### Caminho da requisição, da internet ao banco
 
 1. O cliente chama `https://<api-id>.execute-api.us-east-1.amazonaws.com/...`. O API Gateway termina o TLS e aplica o throttling (50 req/s, burst 100).
